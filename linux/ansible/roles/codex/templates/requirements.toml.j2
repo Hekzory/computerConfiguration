@@ -1,0 +1,160 @@
+# Managed by computerConfiguration: Codex command requirements
+
+# Common command requirements
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "push" }]
+decision = "prompt-user"
+justification = "Publishing Git refs requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "gh" },
+    { token = "pr" },
+    { any_of = ["create", "edit", "merge", "comment", "close", "reopen", "ready", "review", "lock", "unlock", "revert", "update-branch"] },
+]
+decision = "prompt-user"
+justification = "Changing a pull request requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "run" }, { any_of = ["rerun", "cancel"] }]
+decision = "prompt"
+justification = "Review the CI run before rerunning or canceling it."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "run" }, { token = "delete" }]
+decision = "prompt-user"
+justification = "Deleting a CI run requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "workflow" }, { any_of = ["run", "enable", "disable"] }]
+decision = "prompt-user"
+justification = "Running or changing a workflow requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "release" }, { any_of = ["create", "edit", "upload", "delete", "delete-asset"] }]
+decision = "prompt-user"
+justification = "Changing a release requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "api" }, { any_of = ["--method", "-X"] }, { any_of = ["POST", "PUT", "PATCH", "DELETE"] }]
+decision = "prompt-user"
+justification = "Writing through the GitHub API requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "reset" }, { token = "--hard" }]
+decision = "prompt-user"
+justification = "Discarding Git changes requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "worktree" }, { token = "remove" }]
+decision = "prompt-user"
+justification = "Removing a working tree requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "commit" }, { token = "--amend" }]
+decision = "prompt-user"
+justification = "Amending an existing commit requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "clean" }]
+decision = "prompt-user"
+justification = "Review the files and worktree before running git clean."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "remote" }, { token = "set-url" }]
+decision = "prompt-user"
+justification = "Review the remote and its old and new URLs before changing it."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "repo" }, { token = "delete" }]
+decision = "forbidden"
+justification = "Repository deletion is done directly by the owner."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "kubectl" },
+    { any_of = ["apply", "create", "patch", "replace", "delete", "edit", "scale"] },
+]
+decision = "prompt-user"
+justification = "Review the cluster, namespace and resource before changing Kubernetes state."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "kubectl" },
+    { token = "rollout" },
+    { any_of = ["restart", "pause", "resume", "undo"] },
+]
+decision = "prompt-user"
+justification = "Review the cluster, namespace and workload before changing a rollout."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "kubectl" }, { any_of = ["exec", "attach", "debug"] }]
+decision = "prompt-user"
+justification = "Review the cluster, namespace, pod and command before entering a container."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "sudo" }]
+decision = "prompt-user"
+justification = "Review the command and target before running it with elevated privileges."
+{% if codex_corporate_enabled | default(false) | bool %}
+
+# Corporate Codex command requirements
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "glab" },
+    { token = "api" },
+    { any_of = ["--method", "-X"] },
+    { any_of = ["POST", "PUT", "PATCH", "DELETE"] },
+]
+decision = "prompt-user"
+justification = "Writing through the GitLab API requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "glab" },
+    { token = "mr" },
+    { any_of = ["create", "for", "approve", "revoke", "merge", "close", "reopen", "delete", "rebase", "update"] },
+]
+decision = "prompt-user"
+justification = "Changing a GitLab merge request requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "glab" }, { token = "mr" }, { token = "note" }]
+decision = "prompt-user"
+justification = "Publishing or modifying a merge request note requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "glab" },
+    { token = "ci" },
+    { any_of = ["run", "run-trig", "trigger", "retry", "cancel", "delete"] },
+]
+decision = "prompt-user"
+justification = "Review the GitLab project, pipeline or job before changing CI."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "glab" }, { token = "ci" }, { token = "view" }]
+decision = "prompt-user"
+justification = "The interactive GitLab CI view can run, retry and cancel jobs."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "glab" }, { token = "release" }, { any_of = ["create", "upload", "delete"] }]
+decision = "prompt-user"
+justification = "Changing a GitLab release requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "glab" }, { token = "repo" }, { token = "delete" }]
+decision = "forbidden"
+justification = "Repository deletion is done directly by the owner."
+
+[[rules.prefix_rules]]
+pattern = [
+    { any_of = ["python3", "python"] },
+    { any_of = {{ [user_home + '/.agents/skills/jira/jira.py', (codex_corporate_skill_source | default(user_home + '/.local/share/agent-skills')) + '/jira/jira.py'] | to_json(ensure_ascii=False) }} },
+    { any_of = ["create", "edit", "comment", "comment-edit", "transition", "assign", "link", "unlink"] },
+]
+decision = "prompt-user"
+justification = "Changing Jira issues, comments or links requires human approval."
+{% endif %}

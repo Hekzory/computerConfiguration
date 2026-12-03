@@ -62,6 +62,12 @@ type = "command"
 command = "/usr/bin/python3 /etc/codex/hooks/ssh-fish-guard.py"
 timeout = 10
 
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/bin/python3 /etc/codex/hooks/command-approval-guard.py"
+timeout = 10
+onFailure = "block"
+
 [[hooks.PreToolUse]]
 matcher = "^mcp__cua_repl__js$"
 

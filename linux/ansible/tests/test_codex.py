@@ -120,9 +120,12 @@ class Configuration(unittest.TestCase):
         groups = config["hooks"]["PreToolUse"]
         self.assertEqual(len(groups), 2)
         self.assertEqual(groups[0]["matcher"], "^Bash$")
-        self.assertEqual(len(groups[0]["hooks"]), 2)
+        self.assertEqual(len(groups[0]["hooks"]), 3)
         for handler, interpreter, source in zip(
-            groups[0]["hooks"], ("/usr/bin/bash", "/usr/bin/python3"), (GIT, SSH)
+            groups[0]["hooks"],
+            ("/usr/bin/bash", "/usr/bin/python3", "/usr/bin/python3"),
+            (GIT, SSH, ROLE / "files/command-approval-guard.py"),
+            strict=True,
         ):
             self.assertEqual(handler["type"], "command")
             self.assertEqual(handler["timeout"], 10)
@@ -131,6 +134,7 @@ class Configuration(unittest.TestCase):
                 interpreter, f"/etc/codex/hooks/{source.name}",
             ])
             self.assertTrue(source.is_file())
+        self.assertEqual(groups[0]["hooks"][2]["onFailure"], "block")
         self.assertEqual(groups[1], {
             "matcher": "^mcp__cua_repl__js$",
             "hooks": [{
@@ -144,6 +148,8 @@ class Configuration(unittest.TestCase):
         self.assertIn("src: browser-connect.py", tasks)
         self.assertIn("dest: /etc/codex/hooks/browser-connect.py", tasks)
         self.assertLess(tasks.index("src: browser-connect.py"), tasks.index("src: config.toml"))
+        self.assertLess(tasks.index("src: command-approval-guard.py"), tasks.index("src: config.toml"))
+        self.assertLess(tasks.index("src: requirements.toml.j2"), tasks.index("src: config.toml"))
 
     def test_ownership_marker(self):
         self.assertTrue((ROLE / "files/config.toml").read_text().startswith(

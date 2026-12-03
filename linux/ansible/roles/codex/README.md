@@ -19,7 +19,7 @@ interactive launches also use a PTY relay to supply terminal pixel dimensions
 and track resizes for Windows Terminal's Sixel previews. Native Linux skips this
 terminal setup entirely. Both paths use only Python's standard library.
 
-The role deploys root-owned `/etc/codex/config.toml` and three scripts under
+The role deploys root-owned `/etc/codex/config.toml` and its scripts under
 `/etc/codex/hooks/`. It enables lifecycle hooks and the native footer's model with
 reasoning level, used context percentage, context window size and current directory.
 The main model remains a user choice. Main and planning reasoning default to
@@ -69,21 +69,35 @@ the escalation to the reviewer. Other eligible escalations in that session
 also use Auto-review.
 
 The role deploys root-owned `/etc/codex/requirements.toml` for direct shell
-commands. `gh run rerun` and `gh run cancel` prompt the session's configured
-reviewer even when run inside the sandbox. Publishing Git refs, changing PRs
-and releases, deleting CI runs, running or changing workflows, and some
-destructive local Git operations require a fresh human decision even during
-Auto-review. GitHub API writes use the same
-checkpoint when invoked as `gh api --method METHOD endpoint`. `gh repo delete`
-is blocked. Use Codex CLI 0.167.0 or later. Other app-server clients need
+commands. `gh run rerun` and `gh run cancel` still prompt the session's configured
+reviewer. Git pushes, amend, clean, remote URL changes, hard reset, worktree
+removal, GitHub writes covered by the policy, Kubernetes writes and container
+access, and sudo require a fresh human decision even during Auto-review.
+`gh repo delete` is blocked. The role removes the old standalone Git push and
+fetch approvals from the user's `default.rules` and preserves other entries.
+
+The same requirements template includes a corporate section only when the
+playbook is run with `--corporate`. It covers GitLab API writes, MR changes and
+notes, CI changes and the interactive CI view, release changes, and writes
+through the configured Jira CLI. `glab repo delete` is blocked. Use `glab ci
+get/list/status/trace` and the GitLab API's GET endpoint for review and monitoring.
+A playbook run without the flag renders only the common command policy.
+
+Use Codex CLI 0.173.0 or later for blocking when the approval hook fails.
+Other app-server clients need
 `requiredHumanApproval` support to display the checkpoint. A matching command
 is rejected if the client cannot display it.
 See [managed human command checkpoints](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/README.md#managed-human-command-checkpoints).
 
-Run these commands directly with the working directory supplied by the shell
-tool. Prefix rules check the command and argument order. Commands embedded in
-scripts, Git global options such as `-C`, and other clients such as GitHub MCP
-are outside the matching scope of these rules.
+Run sensitive commands in a separate tool call. Supply Git's working directory
+through the shell tool and put `--amend` immediately after `git commit`. Put
+Kubernetes global flags after the verb or rollout action. API writes use
+`gh api --method METHOD endpoint` or `glab api --method METHOD endpoint`, with
+an explicit endpoint and method before other flags. For GitLab, use
+`--hostname` after the method when a specific host is needed. The Bash hook
+uses the system's `shfmt` parser to identify these calls and rejects forms that
+would miss the managed checkpoint. The role does not parse external script
+files or set approval policy for other clients such as GitHub MCP.
 
 ### Shell and hooks
 

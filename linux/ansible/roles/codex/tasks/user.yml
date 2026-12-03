@@ -1,3 +1,17 @@
+- name: Codex - inspect the user's saved command approvals
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.codex/rules/default.rules"
+  register: codex_default_rules
+
+- name: Codex - retire the saved git push and fetch approvals
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.lineinfile:
+    path: "{{ user_home }}/.codex/rules/default.rules"
+    regexp: '^\s*prefix_rule\(\s*pattern\s*=\s*\[\s*"git"\s*,\s*"(push|fetch)"\s*\]\s*,\s*decision\s*=\s*"allow"\s*\)\s*$'
+    state: absent
+  when: codex_default_rules.stat.isreg | default(false)
+
 - name: Codex - inspect the installed configuration editor
   ansible.builtin.stat:
     path: /etc/codex/configure-user.py

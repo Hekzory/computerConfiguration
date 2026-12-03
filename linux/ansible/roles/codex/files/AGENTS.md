@@ -9,3 +9,5 @@
 - For an upstream PR or issue, prepare the proposed diff and reply locally and show them before posting or pushing unless the user explicitly authorized that action for the current review round. A notice that new comments arrived authorizes reading and drafting, not publishing.
 
 Run Git and GitHub commands that require manual approval as separate tool calls. Use the tool's working directory for Git and put the explicit HTTP method immediately after `gh api` for API writes. Keep the same human approval requirement for equivalent actions through scripts or other tools.
+
+Run protected GitLab, Jira, Kubernetes, and sudo commands as separate tool calls too. For GitLab API writes, put the explicit method immediately after `glab api` and supply `--hostname` after the method if needed. Before a GitLab CI change, show the project, pipeline or job, and action. Before `git remote set-url`, show the remote and its current and new URLs. Place Git's `--amend` immediately after `git commit` and put Kubernetes global options after the command or rollout action. Ask the user to run Git commands that need global options which change repository or transport behavior.

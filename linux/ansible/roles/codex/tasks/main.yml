@@ -123,6 +123,16 @@
     mode: '0644'
     validate: /usr/bin/bash -n %s
 
+- name: Codex - install the command approval guard
+  ansible.builtin.copy:
+    src: command-approval-guard.py
+    dest: /etc/codex/hooks/command-approval-guard.py
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
 - name: Codex - install the existing SSH-to-fish guard
   ansible.builtin.copy:
     # One source of truth, independent installed copies. No Claude installation needed.
@@ -140,20 +150,20 @@
     group: root
     mode: '0644'
 
-- name: Codex - deploy hooks and the model effort context status line
-  ansible.builtin.copy:
-    src: config.toml
-    dest: /etc/codex/config.toml
+- name: Codex - deploy managed command requirements
+  ansible.builtin.template:
+    src: requirements.toml.j2
+    dest: /etc/codex/requirements.toml
     owner: root
     group: root
     mode: '0644'
     validate: >-
       /usr/bin/python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1], "rb"))' %s
 
-- name: Codex - deploy managed command requirements
+- name: Codex - deploy hooks and the model effort context status line
   ansible.builtin.copy:
-    src: requirements.toml
-    dest: /etc/codex/requirements.toml
+    src: config.toml
+    dest: /etc/codex/config.toml
     owner: root
     group: root
     mode: '0644'
