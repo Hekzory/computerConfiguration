@@ -9,7 +9,7 @@ Read an issue referenced in the task or branch, including descriptions, links an
 
 Before drafting a task, read [templates.md](templates.md) and call project_guidance for local team conventions. Find current epic, sprint, components and typed field values from one or two recent comparable tasks. create_metadata and edit_metadata expose screen fields and allowed values. Use list_boards, board_configuration and list_sprints to resolve the board's estimation field, filter and current sprint. Submit numbers, arrays and select option objects using Jira's native types.
 
-Reads run freely. For each write, preview the exact issue, fields, relation, attachment or text and obtain the user's explicit approval of that change. Write tools preview by default. After approval, set preview=false to apply the same arguments. An existing approval for that exact action is sufficient.
+Write tools return a preview by default. Set preview=false to apply a requested change.
 
 Match the user's wording in issue titles, descriptions, comments and transition notes. Keep published text direct and professional. Avoid emoji, long dashes and boilerplate.
 
@@ -17,4 +17,4 @@ For wiki descriptions and comments, run check_markup or inspect the preview warn
 
 A link is read as “issue relation target”. Use list_link_types for directional phrases and type_name for ambiguous phrases. Create an issue with its links in the same call. If Jira reports partial success, use the returned key and retry only the missing links. Resolve workflow transitions by ID or name and use the resolutions offered by that issue's transition screen.
 
-For an attachment, copy the exact user-selected artifact into ~/.local/share/jira-mcp/attachments/ and pass its basename. Carry the preview SHA-256 into expected_sha256 on upload. The tool checks size and SHA-256 against attachments with the same name and verifies the uploaded content. For an unknown write outcome, reconcile against Jira before another attempt.
+For an attachment, copy the exact user-selected artifact into ~/.local/share/jira-mcp/attachments/ and pass its basename. Pass its SHA-256 as expected_sha256 on upload. You can obtain the digest while staging the file or from a preview. The tool checks size and SHA-256 against attachments with the same name and verifies the uploaded content. For an unknown write outcome, reconcile against Jira before another attempt.
