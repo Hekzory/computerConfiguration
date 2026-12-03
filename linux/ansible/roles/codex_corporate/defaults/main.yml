@@ -5,7 +5,6 @@ codex_corporate_mcc_guard_source: '{{ user_home }}/.claude/hooks/mcc-guard.sh'
 codex_corporate_skill_names:
   - consul-ro-token
   - gitlab
-  - jira
   - mcc
   - publish-prototype
   - sh-cluster-create
@@ -13,6 +12,13 @@ codex_corporate_skill_names:
   - victoriametrics
 codex_corporate_mcp_policy:
   mcp_servers:
+    jira:
+      command: '{{ user_home }}/.local/share/jira-mcp/.venv/bin/python'
+      args:
+        - '{{ user_home }}/.local/share/jira-mcp/server.py'
+      startup_timeout_sec: 30
+      tool_timeout_sec: 180
+      default_tools_approval_mode: writes
     confluence:
       command: /usr/bin/python3
       args:
