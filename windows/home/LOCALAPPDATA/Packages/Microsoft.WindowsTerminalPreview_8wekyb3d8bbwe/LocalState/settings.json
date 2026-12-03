@@ -152,6 +152,24 @@
                 "useAcrylic": true
             },
             {
+                "cursorShape": "emptyBox",
+                "elevate": false,
+                "environment":
+                {
+                    // A profile's environment replaces profiles.defaults.environment.
+                    "COLORTERM": "truecolor",
+                    "WT_POWERSHELL_UNELEVATED": "1"
+                },
+                "experimental.retroTerminalEffect": false,
+                "guid": "{c60896f0-9773-4e74-a74f-d9f6f7400ed1}",
+                "hidden": false,
+                "name": "PowerShell (без администратора)",
+                "opacity": 98,
+                "commandline": "\"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\pwsh.exe\"",
+                "startingDirectory": "%USERPROFILE%",
+                "useAcrylic": true
+            },
+            {
                 "guid": "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
                 "hidden": true,
                 "name": "Windows PowerShell"
