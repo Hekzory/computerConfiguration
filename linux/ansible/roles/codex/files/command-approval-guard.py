@@ -43,7 +43,17 @@ def shell_tree(command, dialect="bash"):
         ["/usr/bin/shfmt", "-ln", dialect, "--to-json"],
         input=command, text=True, capture_output=True, check=True, timeout=4,
     )
-    return json.loads(result.stdout)
+    tree = json.loads(result.stdout)
+    source = command.encode()
+    for node in syntax_nodes(tree):
+        if node.get("Type") == "BinaryCmd" and isinstance(node.get("Op"), int):
+            # Older shfmt versions emit a numeric token. Its source offset
+            # identifies the operator without depending on the token enum.
+            offset = node["OpPos"]["Offset"]
+            operator = re.match(rb"&&|[|][|&]?", source[offset:offset + 2])
+            if operator:
+                node["Op"] = operator[0].decode("ascii")
+    return tree
 
 
 def word_value(parts, quoted=False):
@@ -97,15 +107,19 @@ def plain_statement(statement):
     )
 
 
-def calls(node):
+def syntax_nodes(node):
     if isinstance(node, dict):
-        if node.get("Type") == "CallExpr" and node.get("Args"):
+        if "Type" in node:
             yield node
         for child in node.values():
-            yield from calls(child)
+            yield from syntax_nodes(child)
     elif isinstance(node, list):
         for child in node:
-            yield from calls(child)
+            yield from syntax_nodes(child)
+
+
+def calls(tree):
+    return (node for node in syntax_nodes(tree) if node.get("Type") == "CallExpr" and node.get("Args"))
 
 
 def split_flags(args, value_flags):

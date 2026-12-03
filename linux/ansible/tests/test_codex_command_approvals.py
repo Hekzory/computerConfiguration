@@ -110,6 +110,7 @@ class ApprovalGuard(unittest.TestCase):
             "git push origin main\n git status",
             "git push origin main || git status",
             "git push origin main | cat",
+            "printf '%s' 'готово' && git push origin main",
             "glab api --method POST projects/1 -f name=test | jq .",
         ):
             with self.subTest(command=command):
@@ -155,6 +156,7 @@ class ApprovalGuard(unittest.TestCase):
             "git --git-dir=.git push", "git commit -m message --amend",
             "git reset -q --hard", "/usr/bin/git remote set-url origin example",
             "git push origin main >out", "git push origin main && git status >out",
+            "git push origin main |& cat",
             "git push origin main && git status # The native parser rejects comments",
             "git push origin main && printf '%s' *.md",
             'git push origin "$BRANCH"', "bash -lc 'git push origin main'",
