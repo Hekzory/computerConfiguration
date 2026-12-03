@@ -270,9 +270,9 @@ prefix_rule(
 )
 
 prefix_rule(
-    pattern = ["gh", "run", ["view", "list"]],
+    pattern = ["gh", "run", ["view", "list", "watch"]],
     decision = "allow",
-    match = ["gh run view 1 --log", "gh run list"],
+    match = ["gh run view 1 --log", "gh run list", "gh run watch 1 --exit-status"],
     not_match = ["gh run cancel 1", "gh run rerun 1", "gh run delete 1"],
 )
 
