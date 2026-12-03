@@ -6,6 +6,7 @@ IFS=$'\n\t'
 
 # Constants - uppercase by convention
 readonly VALID_PLAYBOOKS=("arch-core" "arch-desktop" "arch-home")
+readonly INVENTORY_FILE="inventory.ini"
 readonly REQUIREMENTS_FILE="roles/requirements.yml"
 readonly COLLECTIONS_MAX_AGE=$((7 * 24 * 60 * 60))
 sudo_refresh_pid=""
@@ -75,6 +76,11 @@ done
 
 [[ $playbook_valid -eq 0 ]] && die "Invalid playbook specified: $1"
 
+if [[ $1 != arch-core ]]; then
+    kernel_release=$(uname -r)
+    [[ ${kernel_release,,} != *microsoft* ]] || die "$1 requires native Linux or a VM. Use arch-core under WSL."
+fi
+
 # Set the PLAYBOOK variable
 readonly PLAYBOOK_FILE="$1.yml"
 
@@ -126,7 +132,7 @@ install_requirements() (
 # Main execution
 main() {
     # Check dependencies
-    check_files_exist "$PLAYBOOK_FILE" "$REQUIREMENTS_FILE"
+    check_files_exist "$PLAYBOOK_FILE" "$INVENTORY_FILE" "$REQUIREMENTS_FILE"
     check_command ansible-galaxy
     check_command ansible-playbook
 

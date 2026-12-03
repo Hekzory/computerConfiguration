@@ -2,7 +2,7 @@
 
 [![ansible-lint](https://github.com/Hekzory/computerConfiguration/actions/workflows/ansible-lint.yml/badge.svg?event=push)](https://github.com/Hekzory/computerConfiguration/actions/workflows/ansible-lint.yml)
 
-Personal infrastructure-as-code for keeping my Linux and Windows machines consistent. Single user, run locally on each machine — no inventory, no fleet management. Two hardware profiles, laptop (battery-aware) vs not (performance-first), are selected automatically: a laptop is detected from battery presence (`is_laptop`), and the battery-hostile-for-no-reason tweaks (WiFi power saving, SATA/USB/ethernet link power) relax accordingly.
+Personal infrastructure-as-code for keeping my Linux and Windows machines consistent. Single user, run locally on each machine. Two hardware profiles, laptop (battery-aware) vs not (performance-first), are selected automatically: a laptop is detected from battery presence (`is_laptop`), and the battery-hostile-for-no-reason tweaks (WiFi power saving, SATA/USB/ethernet link power) relax accordingly.
 
 ## Layout
 
@@ -17,7 +17,7 @@ Three layered playbooks under `linux/ansible/`, each importing the previous:
 | Playbook | What it covers |
 |----------|----------------|
 | `arch-core.yml` | base packages, pacman/sysctl/makepkg tuning, gitconfig, fish + dotfiles, native Codex, docker (with NVIDIA detection when present), journald, systemd-resolved, udev rules, kernel module blacklist |
-| `arch-desktop.yml` | desktop fonts, kitty, chrome, realtime audio group (asserts not WSL) |
+| `arch-desktop.yml` | desktop fonts, kitty, chrome, realtime audio group (native Linux or a VM) |
 | `arch-home.yml` | personal apps (telegram, qbittorrent, vesktop), gaming group |
 
 Run via the wrapper from `linux/ansible/`:
@@ -29,7 +29,10 @@ Run via the wrapper from `linux/ansible/`:
 ./run.sh arch-home --corporate --claude  # optional roles can be combined
 ```
 
-It validates the playbook name and asks for the sudo password once up front, so the run prompts only once (and a fingerprint reader is touched once, not per task).
+The bundled inventory targets localhost. Under WSL, use `arch-core`. The
+wrapper checks the selected playbook before asking for the sudo password once
+up front, so the run prompts only once (and a fingerprint reader is touched
+once, not per task).
 
 The wrapper checks Galaxy for collection updates every seven days, or sooner
 if the requirements change or a required collection is missing. Pass
