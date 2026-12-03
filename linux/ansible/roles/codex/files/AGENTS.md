@@ -8,4 +8,4 @@
 - Keep bug reports focused on the environment, reproduction, expected and observed behavior, and relevant logs. Add a patch or a long diagnosis only when requested or required by the repository template.
 - For an upstream PR or issue, prepare the proposed diff and reply locally and show them before posting or pushing unless the user explicitly authorized that action for the current review round. A notice that new comments arrived authorizes reading and drafting, not publishing.
 
-Run Git and GitHub commands that require manual approval as separate tool calls. Use the tool's working directory for Git and put the explicit HTTP method immediately after `gh api` for API writes. Keep the same human approval requirement for equivalent actions through scripts or other tools.
+Run Git and GitHub commands subject to approval as separate tool calls. Use the tool's working directory for Git and put the explicit HTTP method immediately after `gh api` for API writes. Follow the same approval policy for equivalent actions through scripts or other tools.
