@@ -31,6 +31,12 @@ Run via the wrapper from `linux/ansible/`:
 
 It validates the playbook name, installs galaxy collections, and asks for the sudo password once up front, so the run prompts only once (and a fingerprint reader is touched once, not per task).
 
+On Linux and in WSL, `arch-core` creates a separate SSH signing key for each
+machine. Add `~/.ssh/github_signing_ed25519.pub` to your GitHub account as a
+**Signing Key** once per machine. Git then signs ordinary commits in repositories
+with a GitHub HTTPS or SSH remote, and GitHub can mark them **Verified**.
+For a new repository, add the GitHub remote before making the first commit.
+
 `--corporate` enables the separate corporate Codex role inside the selected
 playbook's `arch-core` setup. It requires the private inputs described in
 [`roles/codex_corporate`](linux/ansible/roles/codex_corporate/README.md).

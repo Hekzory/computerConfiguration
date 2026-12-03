@@ -185,6 +185,7 @@
           - nano # When vim feels like overkill
           - less # For when you need to scroll *gracefully*
           - git # Version control
+          - openssh # ssh-keygen signs Git commits
           - base-devel # Because we build things here
           - curl # HTTP wizardry
           - wget # When curl feels too fancy
@@ -291,6 +292,43 @@
         - {name: "column.ui", value: "auto"}  # branch/tag/status lists in columns when stdout is a tty
       loop_control:
         label: "{{ item.name }}"
+    - name: Create the user's SSH directory
+      ansible.builtin.file:
+        path: "{{ user_home }}/.ssh"
+        state: directory
+        mode: '0700'
+    - name: Generate this machine's GitHub commit signing key
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ""
+          - -C
+          - "Git signing ({{ ansible_facts['hostname'] }})"
+          - -f
+          - "{{ user_home }}/.ssh/github_signing_ed25519"
+        creates: "{{ user_home }}/.ssh/github_signing_ed25519"
+      register: github_signing_key
+    - name: Show how to register the new public signing key
+      ansible.builtin.debug:
+        msg: >-
+          Add ~/.ssh/github_signing_ed25519.pub to your GitHub account as a Signing key
+          so GitHub can verify commits made on this machine.
+      changed_when: true
+      when: github_signing_key is changed and not ansible_check_mode
+    - name: Use SSH commit signing in repositories with a GitHub remote
+      community.general.git_config:
+        scope: global
+        name: "includeIf.hasconfig:remote.*.url:{{ item }}.path"
+        value: "~/.config/git/github-signing.inc"
+      loop:
+        - "https://github.com/**"
+        - "git@github.com:*/**"
+        - "ssh://git@github.com/**"
+        - "ssh://git@ssh.github.com:443/**"
     # CONFIG - OPTIMIZATION AND COMPATIBILITY
     - name: Fstab - change relatime to noatime
       become: true
