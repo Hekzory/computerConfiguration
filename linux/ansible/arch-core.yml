@@ -159,17 +159,6 @@
         - {regexp: "^#?PrettyProgressBar$", line: "PrettyProgressBar", insertafter: "^ParallelDownloads"}
       loop_control:
         label: "{{ item.line }}"
-    # CONFIG - nano
-    - name: Nano - Enable color in config
-      become: true
-      ansible.builtin.lineinfile:
-        path: /etc/nanorc
-        line: "{{ item.line }}"
-      loop:
-        - {line: 'include "/usr/share/nano/extra/*.nanorc"'}
-        - {line: 'include "/usr/share/nano/*.nanorc"'}
-      loop_control:
-        label: "{{ item | truncate(40) }}"
     # PACKAGES - Upgrade
     - name: Full system upgrade via pacman
       become: true
@@ -232,6 +221,17 @@
           - tealdeer # tldr in rust - usage examples without the man-page slog
           - jq # parse json easily
         state: present
+    # CONFIG - nano (the package provides /etc/nanorc)
+    - name: Nano - Enable color in config
+      become: true
+      ansible.builtin.lineinfile:
+        path: /etc/nanorc
+        line: "{{ item.line }}"
+      loop:
+        - {line: 'include "/usr/share/nano/extra/*.nanorc"'}
+        - {line: 'include "/usr/share/nano/*.nanorc"'}
+      loop_control:
+        label: "{{ item | truncate(40) }}"
     - name: Install ananicy-cpp (not WSL)
       become: true
       when: not (is_wsl | bool)
