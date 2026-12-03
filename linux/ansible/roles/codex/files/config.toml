@@ -24,7 +24,7 @@ network_access = true
 hooks = true
 shell_snapshot = false
 memories = true
-image_generation_animation = true
+image_generation_animation = false
 
 [memories]
 version = "v2"
