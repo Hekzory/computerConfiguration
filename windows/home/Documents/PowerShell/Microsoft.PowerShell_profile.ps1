@@ -1,6 +1,21 @@
 # Deployed by arch-core from WSL (windows/home in the repo): edit it there, a
 # change made here is overwritten on the next run.
 
+# Consume the profile marker before any child shell can inherit it.
+if ($env:WT_POWERSHELL_UNELEVATED -eq '1') {
+    Remove-Item Env:WT_POWERSHELL_UNELEVATED
+    try {
+        if (& "$PSScriptRoot\Open-UnelevatedTerminal.ps1" -ProfileId $env:WT_PROFILE_ID) {
+            $Host.SetShouldExit(0)
+            return
+        }
+    } catch {
+        Write-Warning "Could not open PowerShell without administrator rights: $_"
+        $Host.SetShouldExit(1)
+        return
+    }
+}
+
 # pwsh reads this for -Command and -File runs too, and agents (Claude Code,
 # Cursor, Codex) drive it that way or through a pipe. Those get a bare shell: no
 # banner, no prompt theme, and none of the startup time they cost.
