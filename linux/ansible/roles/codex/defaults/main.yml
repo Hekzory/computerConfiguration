@@ -4,6 +4,7 @@
 codex_user_config_updates:
   features:
     analytics_plan_history: true
+    image_generation_animation: false
   desktop:
     ambient-suggestions-enabled: false
   plugins:
