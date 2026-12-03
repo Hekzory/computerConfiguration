@@ -7,6 +7,7 @@ IFS=$'\n\t'
 # Constants - uppercase by convention
 readonly VALID_PLAYBOOKS=("arch-core" "arch-desktop" "arch-home")
 readonly REQUIREMENTS_FILE="roles/requirements.yml"
+readonly COLLECTIONS_MAX_AGE=$((7 * 24 * 60 * 60))
 sudo_refresh_pid=""
 
 # Colors for better output
@@ -27,10 +28,11 @@ die() {
 # Function to display usage
 show_usage() {
     cat <<EOF
-Usage: $(basename "$0") <playbook> [--corporate] [--claude]
+Usage: $(basename "$0") <playbook> [--corporate] [--claude] [--upgrade-collections]
 Available playbooks: ${VALID_PLAYBOOKS[*]}
   --corporate  Apply corporate Codex integrations (requires private inputs).
   --claude     Install and configure Claude Code and ccodex.
+  --upgrade-collections  Check Galaxy for collection updates now.
 EOF
     exit 1
 }
@@ -40,6 +42,7 @@ EOF
 ansible_options=()
 corporate_enabled=0
 claude_enabled=0
+upgrade_collections=0
 for option in "${@:2}"; do
     case "$option" in
         --corporate)
@@ -51,6 +54,10 @@ for option in "${@:2}"; do
             [[ $claude_enabled -eq 0 ]] || die "Duplicate option: $option"
             claude_enabled=1
             ansible_options+=(--extra-vars '{"claude_enabled":true}')
+            ;;
+        --upgrade-collections)
+            [[ $upgrade_collections -eq 0 ]] || die "Duplicate option: $option"
+            upgrade_collections=1
             ;;
         *) die "Unknown option: $option" ;;
     esac
@@ -84,6 +91,38 @@ check_command() {
     command -v "$1" >/dev/null 2>&1 || die "$1 is not installed"
 }
 
+install_requirements() (
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/computerConfiguration/ansible-galaxy"
+    local stamp="" lock_fd requirements_hash last_upgrade now
+    local -a install=(ansible-galaxy collection install -r "$REQUIREMENTS_FILE" --upgrade)
+
+    # Release the lock at the end of this subshell, before the playbook starts.
+    if mkdir -p -- "$cache_dir" && { exec {lock_fd}>"$cache_dir/lock"; } && flock "$lock_fd"; then
+        stamp="$cache_dir/last-upgrade"
+        requirements_hash=$(sha256sum < "$REQUIREMENTS_FILE")
+        # Offline + upgrade runs the local resolver, including transitive dependencies.
+        if (( ! upgrade_collections )) && [[ -f "$stamp" && $(< "$stamp") == "$requirements_hash" ]] \
+            && last_upgrade=$(stat -c %Y -- "$stamp") && now=$(date +%s) \
+            && (( now >= last_upgrade && now - last_upgrade < COLLECTIONS_MAX_AGE )) \
+            && "${install[@]}" --offline >/dev/null 2>&1; then
+            printf '%sUsing installed Ansible collections%s\n' "$BLUE" "$NC"
+            return
+        fi
+    fi
+
+    printf '%sChecking Galaxy for collection updates...%s\n' "$BLUE" "$NC"
+    if "${install[@]}"; then
+        if [[ -n "$stamp" ]]; then
+            printf '%s\n' "$requirements_hash" > "$stamp" \
+                || printf '%sCould not save the Galaxy upgrade cache%s\n' "$YELLOW" "$NC" >&2
+        fi
+    else
+        # Galaxy unreachable: use the installed collections if they satisfy the requirements.
+        "${install[@]}" --offline >/dev/null 2>&1 || die "Failed to install Ansible requirements"
+        printf '%sGalaxy unreachable, going on with the installed collections%s\n' "$YELLOW" "$NC"
+    fi
+)
+
 # Main execution
 main() {
     # Check dependencies
@@ -105,17 +144,7 @@ main() {
     ( while sudo -n -v 2>/dev/null; do sleep 60; done ) &
     sudo_refresh_pid=$!
 
-    printf '%sInstalling requirements...%s\n' "$BLUE" "$NC"
-    # --upgrade: plain install never bumps an already-present collection, and
-    # stale ones keep tripping ansible-core deprecation warnings
-    if ! ansible-galaxy collection install -r "$REQUIREMENTS_FILE" --upgrade; then
-        # Galaxy unreachable (offline, or a VPN routing its Cloudflare IPs into
-        # nowhere): collections already on disk are fine, just not the newest.
-        # Without --upgrade, --offline only checks every requirement is met.
-        ansible-galaxy collection install -r "$REQUIREMENTS_FILE" --offline >/dev/null 2>&1 \
-            || die "Failed to install Ansible requirements"
-        printf '%sGalaxy unreachable, going on with the installed collections%s\n' "$YELLOW" "$NC"
-    fi
+    install_requirements
 
     echo "Running playbook..."
     if ! ansible-playbook -v "$PLAYBOOK_FILE" "${ansible_options[@]}"; then

@@ -29,7 +29,11 @@ Run via the wrapper from `linux/ansible/`:
 ./run.sh arch-home --corporate --claude  # optional roles can be combined
 ```
 
-It validates the playbook name, installs galaxy collections, and asks for the sudo password once up front, so the run prompts only once (and a fingerprint reader is touched once, not per task).
+It validates the playbook name and asks for the sudo password once up front, so the run prompts only once (and a fingerprint reader is touched once, not per task).
+
+The wrapper checks Galaxy for collection updates every seven days, or sooner
+if the requirements change or a required collection is missing. Pass
+`--upgrade-collections` to check for updates immediately.
 
 On Linux and in WSL, `arch-core` creates a separate SSH signing key for each
 machine. Add `~/.ssh/github_signing_ed25519.pub` to your GitHub account as a
