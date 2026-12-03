@@ -42,22 +42,46 @@ show/get commands, `resolvectl status`, `getent hosts`, `systemctl --user status
 `pnpm run build/check`, `bun run build/check` and `python3 -m unittest`.
 Git approvals cover staging with `git add --`, `git add -A --` and
 `git add -u --`; status, ls-files, ls-tree, rev-parse, rev-list and describe;
-`git worktree list`, `git remote get-url` and `git pull --ff-only`.
-GitHub CLI approvals cover PR view/list/diff/checks, run view/list, repo view
+`git worktree list` and `git remote get-url`.
+GitHub CLI approvals cover PR view/list/diff/checks, run view/list/watch, repo view
 and release view/list. GitLab CLI approvals cover MR view/list/diff.
 Matching commands may run outside the sandbox without prompting in any project
 for this user.
 Rules match argument prefixes, so extra arguments are permitted too. Inline
 `match` and `not_match` examples are checked by Codex when the file loads.
 Build/test approvals execute repository-defined code in any repository.
-Staging can execute configured Git clean filters. The pull prefix prefers
-fast-forward updates but does not enforce them: trailing options can override
-`--ff-only`, and explicit refspecs can update other local refs. Plain `git pull`,
-`git fetch`, reset/clean and publication commands have no allow rule.
+Staging can execute configured Git clean filters.
 Both agents receive instructions to use finite journal output limits; prefix
 rules match the shown argument order and permit additional trailing arguments.
 PowerShell, curl and headless Neovim approvals were deliberately excluded.
 Restart Codex after changing rules. See [command rules](https://learn.chatgpt.com/docs/agent-configuration/rules).
+
+### Command approvals
+
+Start a session with `codex --approve-for-me` to send eligible sandbox
+escalations to [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review).
+`git fetch`, `git switch`, `git worktree add` and `git pull --ff-only` use the
+normal sandbox boundary. When they need to write to protected Git metadata or
+create a worktree outside the writable roots, an Auto-review session sends
+the escalation to the reviewer. Other eligible escalations in that session
+also use Auto-review.
+
+The role deploys root-owned `/etc/codex/requirements.toml` for direct shell
+commands. Publishing Git refs, changing PRs, CI runs and releases, running or
+changing workflows, and some destructive local Git operations require a fresh
+human decision even during Auto-review. GitHub API writes use the same
+checkpoint when invoked as `gh api --method METHOD endpoint`. `gh repo delete`
+is blocked. Use Codex CLI 0.167.0 or later. Other app-server clients need
+`requiredHumanApproval` support to display the checkpoint. A matching command
+is rejected if the client cannot display it.
+See [managed human command checkpoints](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/README.md#managed-human-command-checkpoints).
+
+Run these commands directly with the working directory supplied by the shell
+tool. Prefix rules check the command and argument order. Commands embedded in
+scripts, Git global options such as `-C`, and other clients such as GitHub MCP
+are outside the matching scope of these rules.
+
+### Shell and hooks
 
 `project_doc_fallback_filenames = ["CLAUDE.md", "claude.md"]` reuses existing
 project guidance. In each directory, `AGENTS.override.md` and `AGENTS.md` take
@@ -101,17 +125,16 @@ The SSH-to-fish guard is copied unchanged from
 Claude; both clients retain the same behavior and one source of truth.
 
 Claude Code, ccodex, their configuration, plugins and credentials stay untouched.
-So do auth files, user/project hooks, MCP servers and
-`requirements.toml`. The system config is a defaults layer, not a replacement for
+So do auth files, user/project hooks and MCP servers.
+The system config is a defaults layer, not a replacement for
 user settings: a higher-precedence footer choice still wins, and explicitly
 turning off `features.hooks` at a higher layer disables hooks. System hooks are
 managed/trusted by Codex; no hook-trust bypass is used.
 
-A pre-existing `/etc/codex/config.toml` without this role's ownership marker (or a
-symlink) stops deployment before writing anything. Review existing system settings
-before adopting the role; it will not silently overwrite an employer's config.
-Later runs update the managed files idempotently. Hook scripts are installed
-before the configuration, whose TOML is validated before replacement.
+A pre-existing `/etc/codex/config.toml` or `/etc/codex/requirements.toml` must have
+this role's ownership marker. Review any existing unmanaged file before
+deploying. Hook scripts are installed before the configuration. Both TOML
+files are validated before replacement.
 
 Start a new Codex session after deployment and inspect `/hooks` for the handlers.
 Use a recent CLI with `PreToolUse` support. A hook error/timeout is not a guaranteed
@@ -144,7 +167,7 @@ is an internal Desktop protocol; incompatible versions fail open.
 
 | Owner | Files or keys |
 | --- | --- |
-| Base role | `/etc/codex/config.toml`, system hooks/editors, marked working agreements and `claude-import.rules` |
+| Base role | `/etc/codex/config.toml`, `/etc/codex/requirements.toml`, system hooks/editors, marked working agreements and `claude-import.rules` |
 | Selected user policy | Leaves in `codex_user_config_updates`, paths in `codex_user_config_remove`, and names in `codex_user_disabled_skills` |
 | Metrics helper | Marked `otel.environment`, exporter/trace exporter, prompt logging, HTTP metrics endpoint/protocol and its Authorization header |
 | Optional corporate role | Its three corporate MCP policies, adapters, skill links, research role and selected hook handlers |
