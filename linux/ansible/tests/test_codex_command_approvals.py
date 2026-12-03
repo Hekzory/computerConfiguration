@@ -35,7 +35,7 @@ class ManagedRules(unittest.TestCase):
         self.assertEqual(after[:len(before)], before)
         self.assertEqual(len(after), len(before) + 1)
         self.assertNotIn("Corporate Codex command requirements", common)
-        self.assertIn('token = "glab"', common)
+        self.assertTrue(any("glab" in rule["pattern"][0]["any_of"] for rule in before))
         self.assertNotIn(JIRA_ALIAS, common)
         self.assertNotIn(JIRA_SOURCE, common)
         self.assertIn("Corporate Codex command requirements", corporate)
@@ -45,19 +45,24 @@ class ManagedRules(unittest.TestCase):
 
     def test_managed_decisions(self):
         rules = tomllib.loads(render(True))["rules"]["prefix_rules"]
-        decisions = {tuple(token["token"] if "token" in token else tuple(token["any_of"])
-                           for token in rule["pattern"]): rule["decision"] for rule in rules}
+        def decision(argv):
+            return next(rule["decision"] for rule in rules if len(argv) == len(rule["pattern"])
+                        and all(arg in (token.get("any_of") or [token["token"]])
+                                for arg, token in zip(argv, rule["pattern"], strict=True)))
+
         checkpoints = (
             ("git", "push"), ("git", "commit", "--amend"), ("git", "clean"),
             ("git", "remote", "set-url"), ("sudo",), ("glab", "ci", "view"), ("glab", "mr", "note"),
-            ("glab", "api", ("--method", "-X"), ("POST", "PUT", "PATCH", "DELETE")),
+            ("glab", "api", "--method", "POST"), ("/usr/bin/git", "push"),
+            ("/bin/kubectl", "exec"), ("/usr/local/bin/glab", "ci", "trigger"),
         )
         for prefix in checkpoints:
             with self.subTest(prefix=prefix):
-                self.assertEqual(decisions[prefix], "prompt-user")
-        self.assertEqual(decisions["glab", "repo", "delete"], "forbidden")
-        self.assertEqual(decisions["gh", "repo", "delete"], "forbidden")
-        self.assertEqual(decisions["gh", "run", ("rerun", "cancel")], "prompt")
+                self.assertEqual(decision(prefix), "prompt-user")
+        self.assertEqual(decision(("glab", "repo", "delete")), "forbidden")
+        self.assertEqual(decision(("/usr/bin/glab", "repo", "delete")), "forbidden")
+        self.assertEqual(decision(("gh", "repo", "delete")), "forbidden")
+        self.assertEqual(decision(("gh", "run", "rerun")), "prompt")
 
 
 class ApprovalGuard(unittest.TestCase):
@@ -89,6 +94,7 @@ class ApprovalGuard(unittest.TestCase):
             "git push origin main", "git commit --amend -m 'Refine patch'",
             "git commit --amend --allow-empty-message -m ''",
             "git clean -fd", "git remote set-url origin https://example.org/test",
+            "/usr/bin/git remote set-url origin example",
             "gh api --method POST 'repos/{owner}/{repo}/issues' --input /tmp/issue.json",
             "glab api -X PUT projects/123/merge_requests/5 -f state_event=close",
             "glab mr create --target-branch main", "glab mr note 1 -m 'text'",
@@ -98,6 +104,7 @@ class ApprovalGuard(unittest.TestCase):
             "kubectl exec pod -n sandbox -- ls",
             f"python3 {JIRA_ALIAS} comment DEMO-1 'A comment' --yes",
             f"python {JIRA_SOURCE} transition DEMO-1 --to Done --yes",
+            f"/usr/bin/python3 {JIRA_SOURCE} transition DEMO-1 --to Done --yes",
             "sudo pacman -Syu",
         ):
             with self.subTest(command=command):
@@ -154,7 +161,7 @@ class ApprovalGuard(unittest.TestCase):
         for command in (
             "git -C /tmp/tree push origin main", "git -c a.b=c push",
             "git --git-dir=.git push", "git commit -m message --amend",
-            "git reset -q --hard", "/usr/bin/git remote set-url origin example",
+            "git reset -q --hard", "/tmp/tools/git remote set-url origin example",
             "git push origin main >out", "git push origin main && git status >out",
             "git push origin main |& cat",
             "git push origin main && git status # The native parser rejects comments",
@@ -181,6 +188,7 @@ class ApprovalGuard(unittest.TestCase):
             "glab repo delete",
             "glab repo delete team/project",
             "glab repo delete team/project && git status",
+            "/usr/bin/glab repo delete team/project",
             "gh repo delete owner/repo",
         ):
             with self.subTest(command=command):
@@ -190,7 +198,7 @@ class ApprovalGuard(unittest.TestCase):
     def test_hidden_deletion_is_blocked(self):
         for command in (
             "glab repo delete team/project >out",
-            "/usr/bin/glab repo delete team/project",
+            "/tmp/tools/glab repo delete team/project",
             "timeout 5 gh repo delete owner/repo",
         ):
             with self.subTest(command=command):

@@ -330,7 +330,7 @@ def problem(tree, rules, cwd, nested=False):
         if required is None:
             continue
         prefix_length = len(required["pattern"])
-        if visible_to_codex and normalized[:prefix_length] == original[:prefix_length]:
+        if visible_to_codex and matches(original, required["pattern"]):
             continue
         if required["decision"] == "forbidden":
             return required["justification"]

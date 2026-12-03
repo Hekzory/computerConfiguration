@@ -99,7 +99,8 @@ an explicit endpoint and method before other flags. For GitLab, use
 `--hostname` after the method when a specific host is needed. The Bash hook
 uses the system's `shfmt` parser to identify forms that would miss a managed
 rule. Codex evaluates literal command lists and direct forbidden commands
-itself. Quote arguments with shell metacharacters, such as GitHub API
+itself. The managed rules also name the standard absolute executable paths
+so their decisions do not depend on a basename lookup. Quote arguments with shell metacharacters, such as GitHub API
 endpoints containing `{owner}` or `{repo}`. The role does not parse external
 script files or set approval policy for other clients such as GitHub MCP.
 
