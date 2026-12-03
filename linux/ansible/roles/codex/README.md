@@ -163,9 +163,9 @@ Do not restore missing plugin/runtime tables from old snapshots. Their ownership
 stays with the desktop; inspect effective availability in a fresh supported
 session. The role preserves late search, summary, theme, memory and trust choices.
 
-The default removal list deletes only `features.analytics_plan_history`. It does
-not disable `analytics.enabled` or the private metrics exporter. A later role run
-reconciles this deprecated flag if a client writes it again.
+The default updates enable `features.analytics_plan_history` for the Plan tab
+in `/analytics`. Telemetry and the private metrics exporter are configured
+independently.
 The default updates disable ambient suggestions, the Work Pets, Pages, bundled
 LaTeX and Code Review plugins, and the Hotline, Pets, Pages and Safety Settings
 apps. The Codex App Tools server also excludes voice-call termination, chat

@@ -2,6 +2,8 @@
 # These are leaf-level updates, not a replacement for the user document. Keep
 # credentials and generated runtime state out of these variables.
 codex_user_config_updates:
+  features:
+    analytics_plan_history: true
   desktop:
     ambient-suggestions-enabled: false
   plugins:
@@ -43,8 +45,7 @@ codex_user_disabled_skills:
   - pages:manage-schedules
   - pages:organize-space
   - pages:write-page
-codex_user_config_remove:
-  - [features, analytics_plan_history]
+codex_user_config_remove: []
 
 codex_otel_endpoint: https://otel.tsv.one/v1/metrics
 codex_otel_machine: "{{ ansible_facts['hostname'] ~ ('-wsl' if (is_wsl | default(false) | bool) else '') }}"
