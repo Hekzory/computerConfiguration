@@ -15,10 +15,12 @@ corporate role is skipped. There is no activation by hostname, user name or
 repository origin. Already-installed integrations stay configured when the role
 is skipped; this option controls provisioning, not runtime availability.
 
-It manages three corporate MCP configurations, preserving the reviewed 23 read
-tools and original server names. The default approval policy remains `prompt`;
-only those exact reads use `auto`. The Confluence and VK Workspace deny lists
-are retained. Other MCP servers, desktop-generated state, credentials and
+The role installs the Jira stdio MCP and its drafting skill together. Its
+locked Python environment is synchronized with uv on each corporate run.
+Codex allows the listed Jira reads with `approve` and requests approval for each
+write tool with `prompt`. New tools default to `prompt`. Previews use the same
+policy as the write tool that provides them. Confluence, VK Workspace and docs
+search keep their existing tool policies. Other MCP servers, desktop-generated state, credentials and
 `hooks.state` are outside this role's ownership.
 
 The role deploys portable adapters, the `docs-researcher` instructions and two
@@ -32,7 +34,7 @@ instruction does not create another sandbox.
 Provide these private inputs on each target before running the role:
 
 - `codex_corporate_skill_source` (default `~/.local/share/agent-skills`), containing
-  the eight configured corporate skill directories. The personal `yamail` skill
+  the seven externally supplied corporate skill directories. The personal `yamail` skill
   is preserved. The role creates links under `~/.agents/skills`.
 - `codex_corporate_context_source` (default `~/.local/share/agent-context`), with
   `work.md` and `docs-researcher.md`. This can point at a private checkout. Context
@@ -50,7 +52,7 @@ when present; it does not copy or refresh OAuth state. With no usable cache it
 returns `{}` and lets Codex use native authentication. `docs-vk-team` keeps its
 existing transport. VPN/access requirements remain external prerequisites.
 
-Private skill contents, work briefs, tokens, npm modules and OAuth state are not
+Private project conventions, externally supplied skills, work briefs, tokens, npm modules and OAuth state are not
 committed here. A machine without these inputs fails before corporate files are
 changed. Base defaults may already have been installed by the normal playbook.
 Default workstation bootstrap does not apply the corporate role.
@@ -59,3 +61,29 @@ On a fresh check-mode run, private assets whose destination directories do not
 exist are reported as planned, and the uninstalled hooks helper is skipped.
 Prerequisite checks still run. Hook merging is covered by the synthetic tests;
 repeat the check after an explicit installation to validate installed helpers.
+
+## Jira first connection
+
+Call `whoami` through the Jira MCP. On a fresh machine it returns a one-use
+loopback URL. Open that page on the MCP host to enter the HTTPS base URL
+(including any Jira context path), PAT and optional CA bundle and team notes.
+The form tests the connection before saving settings to
+`~/.config/jira/credentials` with mode 0600. Existing private settings in
+that file are reused. Use `connection_setup` to rotate them. Environment
+overrides are also supported (`JIRA_URL`, `JIRA_TOKEN`, `JIRA_VERIFY`,
+`JIRA_CONFIG`, `JIRA_RETRY_429`).
+
+On migration, the role extracts project-specific hints from the previous private
+skill into `~/.config/jira/workflow.md` if that file is absent. Edit this
+private file for team conventions, board IDs, field mappings and example
+issue keys. The managed skill lives next to the installed server under
+`~/.local/share/jira-mcp`. The attachments subdirectory is the staging area
+for explicitly selected reports.
+
+The Jira server supports MCP 2026-07-28 and the 2025-11-25 handshake over
+stdio. Each process keeps up to eight create/edit metadata pages for 60 seconds
+per credential set. A Jira write through that client clears the pages, including
+on an ambiguous failure. Changes made elsewhere become visible after expiry.
+Issue contents, comments and change histories are fetched live. When Jira
+explicitly reports a missing changelog route and expanded history succeeds,
+the client uses the expanded endpoint for five minutes before probing again.

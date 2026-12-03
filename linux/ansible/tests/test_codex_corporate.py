@@ -1,4 +1,5 @@
 """Verify opt-in boundaries, reviewed corporate reads and private hook merging."""
+import ast
 import importlib.util
 import json
 from pathlib import Path
@@ -50,6 +51,20 @@ class Corporate(unittest.TestCase):
                 'orgstructure-unit-staff-get', 'orgstructure-unit-subunits-get', 'orgstructure-users-get'},
             'docs-vk-team': {'list-repos', 'search-docs'},
         }
+        jira = policy['mcp_servers'].pop('jira')
+        self.assertEqual(jira['default_tools_approval_mode'], 'prompt')
+        server_source = (ROLE / 'files/jira-mcp/server.py').read_text()
+        expected_tools = {}
+        for function in ast.parse(server_source).body:
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            for decorator in function.decorator_list:
+                if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == 'mcp.tool':
+                    annotation = next(arg.value.id for arg in decorator.keywords if arg.arg == 'annotations')
+                    mode = {'read': 'approve', 'write': 'prompt', 'remove': 'prompt'}[annotation]
+                    expected_tools[function.name] = {'approval_mode': mode}
+        self.assertEqual(jira['tools'], expected_tools)
+        self.assertEqual(jira['command'], '{{ user_home }}/.local/share/jira-mcp/.venv/bin/python')
         self.assertEqual(set(policy['mcp_servers']), set(expected))
         for name, server in policy['mcp_servers'].items():
             self.assertEqual(set(server['enabled_tools']), expected[name])
