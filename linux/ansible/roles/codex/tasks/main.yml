@@ -66,6 +66,31 @@
       settings before adopting this configuration; nothing has been overwritten.
     quiet: true
 
+- name: Codex - inspect the system requirements
+  ansible.builtin.stat:
+    path: /etc/codex/requirements.toml
+  register: codex_requirements_stat
+
+- name: Codex - read the existing system requirements
+  ansible.builtin.slurp:
+    src: /etc/codex/requirements.toml
+  register: codex_requirements_existing
+  when: codex_requirements_stat.stat.isreg | default(false)
+  no_log: true
+
+- name: Codex - refuse to overwrite other system requirements
+  ansible.builtin.assert:
+    that:
+      - >-
+        not codex_requirements_stat.stat.exists or
+        ((codex_requirements_stat.stat.isreg | default(false)) and
+        (codex_requirements_existing.content | default('') | b64decode).startswith(
+          '# Managed by computerConfiguration: Codex command requirements\n'))
+    fail_msg: >-
+      /etc/codex/requirements.toml is not a regular file managed by this role.
+      Review the existing requirements before deploying the command policy.
+    quiet: true
+
 - name: Codex - create system configuration directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -119,6 +144,16 @@
   ansible.builtin.copy:
     src: config.toml
     dest: /etc/codex/config.toml
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      /usr/bin/python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1], "rb"))' %s
+
+- name: Codex - deploy managed command requirements
+  ansible.builtin.copy:
+    src: requirements.toml
+    dest: /etc/codex/requirements.toml
     owner: root
     group: root
     mode: '0644'
