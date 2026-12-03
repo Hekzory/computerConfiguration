@@ -34,7 +34,6 @@
       become: true
       notify: fonts_changed
       community.general.pacman:
-        update_cache: true
         name:
           # Typography Foundation
           - ttf-roboto # The backbone of modern interfaces
