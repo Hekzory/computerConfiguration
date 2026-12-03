@@ -7,7 +7,6 @@
   vars:
     the_user: "{{ ansible_facts['user_id'] }}"
     user_home: "{{ ansible_facts['env'].HOME }}"
-    is_wsl: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"
 
   handlers:
     - name: Rebuild font cache
@@ -16,12 +15,6 @@
       changed_when: true
 
   tasks:
-    - name: Verify not running under WSL
-      ansible.builtin.assert:
-        that: not (is_wsl | bool)
-        fail_msg: "This desktop playbook should not run under WSL"
-        success_msg: "Bare-metal or VM confirmed"
-
     # Cleanup first
     - name: Remove unneeded packages if present
       become: true
@@ -41,7 +34,6 @@
       become: true
       notify: fonts_changed
       community.general.pacman:
-        update_cache: true
         name:
           # Typography Foundation
           - ttf-roboto # The backbone of modern interfaces

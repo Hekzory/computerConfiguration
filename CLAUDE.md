@@ -3,7 +3,7 @@
 Repo-level guide for agents working in this configuration repo.
 
 ## What this is
-Personal infrastructure-as-code for keeping Linux (Arch + CachyOS) and Windows machines consistent. Linux uses Ansible; Windows uses WinGet Configuration on DSC v3. Single user, runs locally on each machine — no inventory, no fleet management. Two hardware profiles, `laptop` (battery-aware) vs not (performance-first), selected automatically via the `is_laptop` fact.
+Personal infrastructure-as-code for keeping Linux (Arch + CachyOS) and Windows machines consistent. Linux uses Ansible; Windows uses WinGet Configuration on DSC v3. Single user, runs on localhost using the bundled inventory. Two hardware profiles, `laptop` (battery-aware) vs not (performance-first), selected automatically via the `is_laptop` fact.
 
 ## Layout
 - `linux/ansible/` — primary working area: playbooks, roles, dotfiles
@@ -15,7 +15,7 @@ Personal infrastructure-as-code for keeping Linux (Arch + CachyOS) and Windows m
 Three layered playbooks, each importing the previous:
 
 - `arch-core.yml` — base system: pacman config, packages, sysctl, gitconfig, fish + dotfiles, native Codex, optional Claude, docker, NVIDIA detect, journald, systemd-resolved
-- `arch-desktop.yml` — fonts, kitty, mpv, chrome (asserts NOT WSL)
+- `arch-desktop.yml` — fonts, kitty, mpv, chrome (the wrapper rejects desktop and home on WSL)
 - `arch-home.yml` — personal apps (telegram, qbittorrent, vesktop, gaming group)
 
 Run via `./run.sh <arch-core|arch-desktop|arch-home>` from `linux/ansible/`. The wrapper validates args, installs galaxy reqs (going on with the installed ones when Galaxy is unreachable), and authenticates sudo once up front (`sudo -v`, kept alive in the background) — ansible itself runs `sudo -n`, so PAM (and pam_fprintd on laptops) is hit once per run, not once per task. That only works with the user-wide sudo ticket from `etc/sudoers.d/10-timestamp-global` (ansible workers `setsid()` away from the terminal), which run.sh bootstraps and the playbook manages. Don't invoke `ansible-playbook` directly and don't bring back `--ask-become-pass`.

@@ -11,7 +11,6 @@
       become: true
       community.general.pacman:
         executable: yay
-        update_cache: true
         name:
           - qbittorrent # torrent client
           - yt-dlp
