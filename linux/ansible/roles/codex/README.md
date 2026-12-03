@@ -69,9 +69,11 @@ the escalation to the reviewer. Other eligible escalations in that session
 also use Auto-review.
 
 The role deploys root-owned `/etc/codex/requirements.toml` for direct shell
-commands. Publishing Git refs, changing PRs, CI runs and releases, running or
-changing workflows, and some destructive local Git operations require a fresh
-human decision even during Auto-review. GitHub API writes use the same
+commands. `gh run rerun` and `gh run cancel` prompt the session's configured
+reviewer even when run inside the sandbox. Publishing Git refs, changing PRs
+and releases, deleting CI runs, running or changing workflows, and some
+destructive local Git operations require a fresh human decision even during
+Auto-review. GitHub API writes use the same
 checkpoint when invoked as `gh api --method METHOD endpoint`. `gh repo delete`
 is blocked. Use Codex CLI 0.167.0 or later. Other app-server clients need
 `requiredHumanApproval` support to display the checkpoint. A matching command
