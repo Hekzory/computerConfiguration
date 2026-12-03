@@ -39,9 +39,10 @@ Provide these private inputs on each target before running the role:
 - `codex_corporate_context_source` (default `~/.local/share/agent-context`), with
   `work.md` and `docs-researcher.md`. This can point at a private checkout. Context
   remains private, is copied with mode `0600`, and is never printed in diffs.
-- `codex_corporate_mcc_guard_source` (default `~/.claude/hooks/mcc-guard.sh`), the
-  reviewed private guard. Its deployed Codex copy no longer depends on Claude's
-  installed hook path.
+- The reviewed private MCC guard at `~/.codex/corporate/mcc-guard.sh`.
+  Set `codex_corporate_mcc_guard_source` to deploy from another private file.
+  With neither an installed guard nor an explicit source, the role migrates
+  an existing `~/.claude/hooks/mcc-guard.sh` if present.
 - The existing Confluence MCP runtime at
   `~/.local/share/mcp-servers/node_modules/.bin/confluence-mcp-server`, and a
   private `~/.config/confluence.token` (mode `0600`). This role configures that

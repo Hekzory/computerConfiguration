@@ -3,8 +3,7 @@
     path: "{{ item }}"
     follow: true
   loop: >-
-    {{ [codex_corporate_mcc_guard_source,
-        codex_corporate_context_source + '/work.md',
+    {{ [codex_corporate_context_source + '/work.md',
         codex_corporate_context_source + '/docs-researcher.md',
         user_home + '/.local/share/mcp-servers/node_modules/.bin/confluence-mcp-server',
         user_home + '/.config/confluence.token']
@@ -18,8 +17,36 @@
       - codex_corporate_prerequisites.results | map(attribute='stat.exists') | min
     quiet: true
     fail_msg: >-
-      Provision the private skill/context sources, MCC guard, Confluence package
+      Provision the private skill/context sources, Confluence package
       and private token listed in roles/codex_corporate/README.md before applying.
+
+- name: Codex corporate - inspect MCC guard sources
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+  loop: >-
+    {{ [codex_corporate_mcc_guard_source] if codex_corporate_mcc_guard_source else
+       [user_home + '/.codex/corporate/mcc-guard.sh',
+        user_home + '/.claude/hooks/mcc-guard.sh'] }}
+  register: codex_corporate_mcc_guard_candidates
+  no_log: true
+
+- name: Codex corporate - select the private MCC guard
+  ansible.builtin.set_fact:
+    codex_corporate_mcc_guard_file: >-
+      {{ codex_corporate_mcc_guard_candidates.results
+         | selectattr('stat.isreg', 'defined') | selectattr('stat.isreg')
+         | map(attribute='item') | first | default('') }}
+  no_log: true
+
+- name: Codex corporate - require a private MCC guard
+  ansible.builtin.assert:
+    that: codex_corporate_mcc_guard_file | length > 0
+    quiet: true
+    fail_msg: >-
+      Place the reviewed MCC guard at ~/.codex/corporate/mcc-guard.sh or
+      set codex_corporate_mcc_guard_source to its private file path.
+      An explicitly configured path must exist.
 
 - name: Codex corporate - create private user directories
   ansible.builtin.file:
@@ -71,7 +98,7 @@
     group: "{{ the_user }}"
     mode: '0600'
   loop:
-    - {src: "{{ codex_corporate_mcc_guard_source }}", dest: .codex/corporate/mcc-guard.sh}
+    - {src: "{{ codex_corporate_mcc_guard_file }}", dest: .codex/corporate/mcc-guard.sh}
     - {src: "{{ codex_corporate_context_source }}/work.md", dest: .local/share/agent-context/work.md}
     - {src: "{{ codex_corporate_context_source }}/docs-researcher.md", dest: .local/share/agent-context/docs-researcher.md}
   diff: false
