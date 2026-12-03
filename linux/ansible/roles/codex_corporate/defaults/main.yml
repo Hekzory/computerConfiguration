@@ -5,7 +5,6 @@ codex_corporate_mcc_guard_source: '{{ user_home }}/.claude/hooks/mcc-guard.sh'
 codex_corporate_skill_names:
   - consul-ro-token
   - gitlab
-  - jira
   - mcc
   - publish-prototype
   - sh-cluster-create
@@ -13,6 +12,46 @@ codex_corporate_skill_names:
   - victoriametrics
 codex_corporate_mcp_policy:
   mcp_servers:
+    jira:
+      command: '{{ user_home }}/.local/share/jira-mcp/.venv/bin/python'
+      args:
+        - '{{ user_home }}/.local/share/jira-mcp/server.py'
+      startup_timeout_sec: 30
+      tool_timeout_sec: 180
+      default_tools_approval_mode: prompt
+      tools:
+        add_comment: {approval_mode: prompt}
+        assign_issue: {approval_mode: prompt}
+        board_configuration: {approval_mode: approve}
+        check_markup: {approval_mode: approve}
+        connection_setup: {approval_mode: approve}
+        create_issue: {approval_mode: prompt}
+        create_metadata: {approval_mode: approve}
+        edit_comment: {approval_mode: prompt}
+        edit_issue: {approval_mode: prompt}
+        edit_metadata: {approval_mode: approve}
+        find_fields: {approval_mode: approve}
+        find_users: {approval_mode: approve}
+        get_filter: {approval_mode: approve}
+        get_issue: {approval_mode: approve}
+        get_project: {approval_mode: approve}
+        get_rendered: {approval_mode: approve}
+        link_issues: {approval_mode: prompt}
+        list_attachments: {approval_mode: approve}
+        list_boards: {approval_mode: approve}
+        list_changes: {approval_mode: approve}
+        list_comments: {approval_mode: approve}
+        list_link_types: {approval_mode: approve}
+        list_links: {approval_mode: approve}
+        list_projects: {approval_mode: approve}
+        list_sprints: {approval_mode: approve}
+        list_transitions: {approval_mode: approve}
+        project_guidance: {approval_mode: approve}
+        search_issues: {approval_mode: approve}
+        transition_issue: {approval_mode: prompt}
+        unlink_issues: {approval_mode: prompt}
+        upload_attachment: {approval_mode: prompt}
+        whoami: {approval_mode: approve}
     confluence:
       command: /usr/bin/python3
       args:

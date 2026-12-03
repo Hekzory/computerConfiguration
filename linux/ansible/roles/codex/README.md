@@ -175,7 +175,7 @@ is an internal Desktop protocol; incompatible versions fail open.
 | Base role | `/etc/codex/config.toml`, `/etc/codex/requirements.toml`, system hooks/editors, marked working agreements and `claude-import.rules` |
 | Selected user policy | Leaves in `codex_user_config_updates`, paths in `codex_user_config_remove`, and names in `codex_user_disabled_skills` |
 | Metrics helper | Marked `otel.environment`, exporter/trace exporter, prompt logging, HTTP metrics endpoint/protocol and its Authorization header |
-| Optional corporate role | Its three corporate MCP policies, adapters, skill links, research role and selected hook handlers |
+| Optional corporate role | Corporate MCP policies, the Jira runtime and skill, adapters, skill links, research role and selected hook handlers |
 | Desktop / account | Plugin switches, marketplaces, generated `node_repl` paths/environment, OAuth, onboarding, hook trust hashes, appearance and queue/detail preferences |
 | User | All other configuration, credentials and private work context |
 
