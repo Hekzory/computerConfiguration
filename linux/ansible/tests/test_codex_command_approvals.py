@@ -33,8 +33,11 @@ class ManagedRules(unittest.TestCase):
         before = tomllib.loads(common)["rules"]["prefix_rules"]
         after = tomllib.loads(corporate)["rules"]["prefix_rules"]
         self.assertEqual(after[:len(before)], before)
+        self.assertEqual(len(after), len(before) + 1)
         self.assertNotIn("Corporate Codex command requirements", common)
-        self.assertNotIn('token = "glab"', common)
+        self.assertIn('token = "glab"', common)
+        self.assertNotIn(JIRA_ALIAS, common)
+        self.assertNotIn(JIRA_SOURCE, common)
         self.assertIn("Corporate Codex command requirements", corporate)
         self.assertIn(JIRA_ALIAS, corporate)
         self.assertIn(JIRA_SOURCE, corporate)
@@ -84,6 +87,7 @@ class ApprovalGuard(unittest.TestCase):
     def test_direct_commands_reach_managed_rules(self):
         for command in (
             "git push origin main", "git commit --amend -m 'Refine patch'",
+            "git commit --amend --allow-empty-message -m ''",
             "git clean -fd", "git remote set-url origin https://example.org/test",
             "gh api --method POST repos/{owner}/{repo}/issues --input /tmp/issue.json",
             "glab api -X PUT projects/123/merge_requests/5 -f state_event=close",
@@ -102,7 +106,7 @@ class ApprovalGuard(unittest.TestCase):
     def test_read_formats_remain_available(self):
         for command in (
             "git -C /tmp/tree status && git remote get-url origin",
-            "git commit -m '--amend'", "git fetch origin", "git diff --check",
+            "git commit -m '--amend'", "git fetch origin", "git diff --check", "printf '%s' ''",
             "gh api repos/{owner}/{repo}/pulls --jq '.[] | .title'",
             "gh api /search/issues --method GET -f q=abc", "gh api search/issues -XGET -f q=abc",
             'gh api --method GET -- "$ENDPOINT"', "gh run rerun 1",
@@ -131,7 +135,7 @@ class ApprovalGuard(unittest.TestCase):
                 with self.subTest(client=client, args=args):
                     self.assertIn("as a separate call", self.check(f"{client} {args}"))
         self.assertIn("as a separate call", self.check("glab api projects/1 -i --form file=@body"))
-        self.assertIsNone(self.check("glab api projects/1 -X POST", corporate=False))
+        self.assertIn("as a separate call", self.check("glab api projects/1 -X POST", corporate=False))
 
     def test_sensitive_alternate_forms_are_rejected(self):
         for command in (
@@ -160,7 +164,7 @@ class ApprovalGuard(unittest.TestCase):
                         "gh repo delete owner/repo"):
             with self.subTest(command=command):
                 self.assertIn("deletion", self.check(command))
-        self.assertIsNone(self.check("glab repo delete team/project", corporate=False))
+        self.assertIn("deletion", self.check("glab repo delete team/project", corporate=False))
 
 
 if __name__ == "__main__":

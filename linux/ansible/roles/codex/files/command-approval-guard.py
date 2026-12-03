@@ -52,9 +52,9 @@ def word_value(parts, quoted=False):
         kind = part["Type"]
         if kind == "Lit":
             escaped = r'\\([$"\\\x60\n])' if quoted else r"\\(.)"
-            pieces.append(re.sub(escaped, r"\1", part["Value"], flags=re.DOTALL))
+            pieces.append(re.sub(escaped, r"\1", part.get("Value", ""), flags=re.DOTALL))
         elif kind == "SglQuoted":
-            value = part["Value"]
+            value = part.get("Value", "")
             if part.get("Dollar"):
                 value = re.sub(r"\\x([0-9a-fA-F]{1,2})", lambda match: chr(int(match[1], 16)), value)
             pieces.append(value)
@@ -68,7 +68,7 @@ def word_value(parts, quoted=False):
 def plain_word(part, quoted=False):
     kind = part["Type"]
     if kind == "Lit":
-        value = part["Value"]
+        value = part.get("Value", "")
         return "\\" not in value and (
             quoted or not re.search(r"^~|[*?\[\]]|\{[^{}]*(?:,|\.\.)[^{}]*\}", value)
         )

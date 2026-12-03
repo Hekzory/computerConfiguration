@@ -76,12 +76,14 @@ access, and sudo require a fresh human decision even during Auto-review.
 `gh repo delete` is blocked. The role removes the old standalone Git push and
 fetch approvals from the user's `default.rules` and preserves other entries.
 
+The common policy also covers GitLab API writes, MR changes and notes,
+CI changes and the interactive CI view, and release changes. `glab repo delete`
+is blocked. Use `glab ci get/list/status/trace` and the GitLab API's GET
+endpoint for review and monitoring.
+
 The same requirements template includes a corporate section only when the
-playbook is run with `--corporate`. It covers GitLab API writes, MR changes and
-notes, CI changes and the interactive CI view, release changes, and writes
-through the configured Jira CLI. `glab repo delete` is blocked. Use `glab ci
-get/list/status/trace` and the GitLab API's GET endpoint for review and monitoring.
-A playbook run without the flag renders only the common command policy.
+playbook is run with `--corporate`. It adds checkpoints for writes through
+the configured Jira CLI.
 
 Use Codex CLI 0.173.0 or later for blocking when the approval hook fails.
 Other app-server clients need

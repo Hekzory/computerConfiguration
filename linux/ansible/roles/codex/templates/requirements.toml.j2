@@ -97,9 +97,6 @@ justification = "Review the cluster, namespace, pod and command before entering 
 pattern = [{ token = "sudo" }]
 decision = "prompt-user"
 justification = "Review the command and target before running it with elevated privileges."
-{% if codex_corporate_enabled | default(false) | bool %}
-
-# Corporate Codex command requirements
 
 [[rules.prefix_rules]]
 pattern = [
@@ -148,6 +145,9 @@ justification = "Changing a GitLab release requires human approval."
 pattern = [{ token = "glab" }, { token = "repo" }, { token = "delete" }]
 decision = "forbidden"
 justification = "Repository deletion is done directly by the owner."
+{% if codex_corporate_enabled | default(false) | bool %}
+
+# Corporate Codex command requirements
 
 [[rules.prefix_rules]]
 pattern = [
