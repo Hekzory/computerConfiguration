@@ -1,7 +1,7 @@
 # Explicit opt-in only. Private sources must already exist on the target.
 codex_corporate_skill_source: '{{ user_home }}/.local/share/agent-skills'
 codex_corporate_context_source: '{{ user_home }}/.local/share/agent-context'
-codex_corporate_mcc_guard_source: '{{ user_home }}/.claude/hooks/mcc-guard.sh'
+codex_corporate_mcc_guard_source: null
 codex_corporate_skill_names:
   - consul-ro-token
   - gitlab
