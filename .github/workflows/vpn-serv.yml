@@ -1,0 +1,25 @@
+name: VPN server checks
+on:
+  push:
+    branches: ["main", "master"]
+    paths:
+      - 'vpn-serv/**'
+      - '.github/workflows/vpn-serv.yml'
+  pull_request:
+    branches: ["main", "master"]
+    paths:
+      - 'vpn-serv/**'
+      - '.github/workflows/vpn-serv.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: VPN server unit tests
+    runs-on: ${{ (github.actor == github.repository_owner || github.actor == 'dependabot[bot]') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run VPN server tests
+        run: python3 -m unittest discover -s vpn-serv/tests -v

@@ -77,4 +77,4 @@ Windows-side dotfiles (`.wslconfig`, the PowerShell 7 profile, Windows Terminal'
 
 ## CI
 
-GitHub Actions keeps the main Ansible and shell/Fish/Python checks. The optional Claude role has a separate path-filtered workflow with static checks and offline ccodex tests; no Claude installation, latest-version matrix, or weekly runs.
+GitHub Actions keeps the main Ansible and shell/Fish/Python checks. The optional Claude role has a separate path-filtered workflow with static checks and offline ccodex tests; no Claude installation, latest-version matrix, or weekly runs. Changes under `vpn-serv/` trigger its offline unit tests.
