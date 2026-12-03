@@ -798,6 +798,33 @@
       loop_control:
         label: "{{ item.path }}"
       when: item.state == 'file'
+    # btop owns the config format and fills in its defaults on first launch.
+    - name: Configure btop
+      vars:
+        btop_config_dir: "{{ ansible_facts['env'].XDG_CONFIG_HOME | default(user_home + '/.config', true) }}/btop"
+        btop_settings:
+          color_theme: /usr/share/btop/themes/tomorrow-night.theme
+          update_ms: 100
+          proc_filter_kernel: true
+          show_gpu_info: "Off"
+          mem_graphs: false
+          io_graph_combined: true
+      block:
+        - name: Create btop config directory
+          ansible.builtin.file:
+            path: "{{ btop_config_dir }}"
+            state: directory
+            mode: '0755'
+        - name: Apply btop preferences
+          ansible.builtin.lineinfile:
+            path: "{{ btop_config_dir }}/btop.conf"
+            regexp: '^\s*{{ item.key }}\s*='
+            line: "{{ item.key }} = {{ item.value | to_json }}"
+            create: true
+            mode: '0640'
+          loop: "{{ btop_settings | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
     # CONFIG - WSL: the distro's wsl.conf and the Windows host's dotfiles
     # (windows/home), see roles/wsl
     - name: WSL - distro and Windows host config
