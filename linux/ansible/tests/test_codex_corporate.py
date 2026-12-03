@@ -50,6 +50,9 @@ class Corporate(unittest.TestCase):
                 'orgstructure-unit-staff-get', 'orgstructure-unit-subunits-get', 'orgstructure-users-get'},
             'docs-vk-team': {'list-repos', 'search-docs'},
         }
+        jira = policy['mcp_servers'].pop('jira')
+        self.assertEqual(jira['default_tools_approval_mode'], 'writes')
+        self.assertEqual(jira['command'], '{{ user_home }}/.local/share/jira-mcp/.venv/bin/python')
         self.assertEqual(set(policy['mcp_servers']), set(expected))
         for name, server in policy['mcp_servers'].items():
             self.assertEqual(set(server['enabled_tools']), expected[name])
