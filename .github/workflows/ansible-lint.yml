@@ -24,10 +24,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Get Galaxy cache week
+        id: galaxy-week
+        run: date -u '+week=%G-W%V' >> "$GITHUB_OUTPUT"
+      - name: Cache Galaxy collections
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ansible-lint/collections
+          # A new week or requirements file starts with fresh collections.
+          key: galaxy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('linux/ansible/roles/requirements.yml') }}-${{ steps.galaxy-week.outputs.week }}
       - name: Add fake .git dir
         run: mkdir -p "${{ github.workspace }}/linux/ansible/.git"
       - name: Run ansible-lint
         uses: ansible/ansible-lint@v26.11.1
+        env:
+          ANSIBLE_HOME: ${{ runner.temp }}/ansible-lint
         with:
           working_directory: "${{ github.workspace }}/linux/ansible"
 
