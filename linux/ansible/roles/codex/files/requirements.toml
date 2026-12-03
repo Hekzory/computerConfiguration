@@ -15,9 +15,14 @@ decision = "prompt-user"
 justification = "Changing a pull request requires human approval."
 
 [[rules.prefix_rules]]
-pattern = [{ token = "gh" }, { token = "run" }, { any_of = ["rerun", "cancel", "delete"] }]
+pattern = [{ token = "gh" }, { token = "run" }, { any_of = ["rerun", "cancel"] }]
+decision = "prompt"
+justification = "Review the CI run before rerunning or canceling it."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "run" }, { token = "delete" }]
 decision = "prompt-user"
-justification = "Changing a CI run requires human approval."
+justification = "Deleting a CI run requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "gh" }, { token = "workflow" }, { any_of = ["run", "enable", "disable"] }]
