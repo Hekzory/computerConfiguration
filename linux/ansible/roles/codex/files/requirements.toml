@@ -1,0 +1,55 @@
+# Managed by computerConfiguration: Codex command requirements
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "push" }]
+decision = "prompt-user"
+justification = "Publishing Git refs requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [
+    { token = "gh" },
+    { token = "pr" },
+    { any_of = ["create", "edit", "merge", "comment", "close", "reopen", "ready", "review", "lock", "unlock", "revert", "update-branch"] },
+]
+decision = "prompt-user"
+justification = "Changing a pull request requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "run" }, { any_of = ["rerun", "cancel"] }]
+decision = "prompt"
+justification = "Review the CI run before rerunning or canceling it."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "run" }, { token = "delete" }]
+decision = "prompt-user"
+justification = "Deleting a CI run requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "workflow" }, { any_of = ["run", "enable", "disable"] }]
+decision = "prompt-user"
+justification = "Running or changing a workflow requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "release" }, { any_of = ["create", "edit", "upload", "delete", "delete-asset"] }]
+decision = "prompt-user"
+justification = "Changing a release requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "api" }, { any_of = ["--method", "-X"] }, { any_of = ["POST", "PUT", "PATCH", "DELETE"] }]
+decision = "prompt-user"
+justification = "Writing through the GitHub API requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "reset" }, { token = "--hard" }]
+decision = "prompt-user"
+justification = "Discarding Git changes requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "git" }, { token = "worktree" }, { token = "remove" }]
+decision = "prompt-user"
+justification = "Removing a working tree requires human approval."
+
+[[rules.prefix_rules]]
+pattern = [{ token = "gh" }, { token = "repo" }, { token = "delete" }]
+decision = "forbidden"
+justification = "Repository deletion is done directly by the owner."
