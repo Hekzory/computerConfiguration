@@ -251,6 +251,16 @@ prefix_rule(
     not_match = ["git remote remove origin", "git remote set-url origin example"],
 )
 
+# Prefer fast-forward pulls for routine updates. This is a prefix approval,
+# not an argument validator: trailing options can override --ff-only, and
+# explicit refspecs can update other local refs. Plain pull/fetch stay unapproved.
+prefix_rule(
+    pattern = ["git", "pull", "--ff-only"],
+    decision = "allow",
+    match = ["git pull --ff-only", "git pull --ff-only origin main"],
+    not_match = ["git pull", "git pull --rebase", "git fetch", "git reset --hard"],
+)
+
 # Read pull requests, CI runs and releases without approving publication.
 prefix_rule(
     pattern = ["gh", "pr", ["view", "list", "diff", "checks"]],

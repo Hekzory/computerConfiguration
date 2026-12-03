@@ -42,7 +42,7 @@ show/get commands, `resolvectl status`, `getent hosts`, `systemctl --user status
 `pnpm run build/check`, `bun run build/check` and `python3 -m unittest`.
 Git approvals cover staging with `git add --`, `git add -A --` and
 `git add -u --`; status, ls-files, ls-tree, rev-parse, rev-list and describe;
-`git worktree list` and `git remote get-url`.
+`git worktree list`, `git remote get-url` and `git pull --ff-only`.
 GitHub CLI approvals cover PR view/list/diff/checks, run view/list/watch, repo view
 and release view/list. GitLab CLI approvals cover MR view/list/diff.
 Matching commands may run outside the sandbox without prompting in any project
@@ -51,6 +51,8 @@ Rules match argument prefixes, so extra arguments are permitted too. Inline
 `match` and `not_match` examples are checked by Codex when the file loads.
 Build/test approvals execute repository-defined code in any repository.
 Staging can execute configured Git clean filters.
+The `git pull --ff-only` approval covers that prefix, including trailing
+arguments that can override `--ff-only` or change the refspec.
 Both agents receive instructions to use finite journal output limits; prefix
 rules match the shown argument order and permit additional trailing arguments.
 PowerShell, curl and headless Neovim approvals were deliberately excluded.
@@ -60,8 +62,8 @@ Restart Codex after changing rules. See [command rules](https://learn.chatgpt.co
 
 Start a session with `codex --approve-for-me` to send eligible sandbox
 escalations to [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review).
-`git fetch`, `git switch`, `git worktree add` and `git pull --ff-only` use the
-normal sandbox boundary. When they need to write to protected Git metadata or
+`git fetch`, `git switch` and `git worktree add` use the normal sandbox
+boundary. When they need to write to protected Git metadata or
 create a worktree outside the writable roots, an Auto-review session sends
 the escalation to the reviewer. Other eligible escalations in that session
 also use Auto-review.
