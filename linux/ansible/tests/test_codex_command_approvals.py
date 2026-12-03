@@ -89,7 +89,7 @@ class ApprovalGuard(unittest.TestCase):
             "git push origin main", "git commit --amend -m 'Refine patch'",
             "git commit --amend --allow-empty-message -m ''",
             "git clean -fd", "git remote set-url origin https://example.org/test",
-            "gh api --method POST repos/{owner}/{repo}/issues --input /tmp/issue.json",
+            "gh api --method POST 'repos/{owner}/{repo}/issues' --input /tmp/issue.json",
             "glab api -X PUT projects/123/merge_requests/5 -f state_event=close",
             "glab mr create --target-branch main", "glab mr note 1 -m 'text'",
             "glab ci trigger 1", "glab ci view", "glab release upload v1 note.txt",
@@ -99,6 +99,18 @@ class ApprovalGuard(unittest.TestCase):
             f"python3 {JIRA_ALIAS} comment DEMO-1 'A comment' --yes",
             f"python {JIRA_SOURCE} transition DEMO-1 --to Done --yes",
             "sudo pacman -Syu",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.check(command))
+
+    def test_literal_command_lists_reach_managed_rules(self):
+        for command in (
+            "git push origin main && git status",
+            "git push origin main; git status",
+            "git push origin main\n git status",
+            "git push origin main || git status",
+            "git push origin main | cat",
+            "glab api --method POST projects/1 -f name=test | jq .",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.check(command))
@@ -142,10 +154,13 @@ class ApprovalGuard(unittest.TestCase):
             "git -C /tmp/tree push origin main", "git -c a.b=c push",
             "git --git-dir=.git push", "git commit -m message --amend",
             "git reset -q --hard", "/usr/bin/git remote set-url origin example",
-            "git push origin main && git status", "git push origin main >out",
+            "git push origin main >out", "git push origin main && git status >out",
+            "git push origin main && git status # The native parser rejects comments",
+            "git push origin main && printf '%s' *.md",
             'git push origin "$BRANCH"', "bash -lc 'git push origin main'",
             "echo $(git push origin main)", "timeout 5 git clean -fd",
             "GITLAB_HOST=gitlab.test glab api --method POST projects/1",
+            "gh api --method POST repos/{owner}/{repo}/issues --input /tmp/issue.json",
             "glab pipeline retry 1", "glab pipe view",
             "kubectl --context test -n sandbox apply -f file.yaml",
             "kubectl rollout -n sandbox restart deployment/test",
@@ -159,12 +174,25 @@ class ApprovalGuard(unittest.TestCase):
                 self.assertIn("human approval", self.check(command))
         self.assertIsNone(self.check(f"{JIRA_ALIAS} comment DEMO-1 hello --yes", corporate=False))
 
-    def test_forbidden_deletion_is_blocked(self):
-        for command in ("glab repo delete team/project", "/usr/bin/glab repo delete team/project",
-                        "gh repo delete owner/repo"):
+    def test_visible_deletion_reaches_the_managed_forbidden_rule(self):
+        for command in (
+            "glab repo delete",
+            "glab repo delete team/project",
+            "glab repo delete team/project && git status",
+            "gh repo delete owner/repo",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.check(command))
+        self.assertIsNone(self.check("glab repo delete team/project", corporate=False))
+
+    def test_hidden_deletion_is_blocked(self):
+        for command in (
+            "glab repo delete team/project >out",
+            "/usr/bin/glab repo delete team/project",
+            "timeout 5 gh repo delete owner/repo",
+        ):
             with self.subTest(command=command):
                 self.assertIn("deletion", self.check(command))
-        self.assertIn("deletion", self.check("glab repo delete team/project", corporate=False))
 
 
 if __name__ == "__main__":

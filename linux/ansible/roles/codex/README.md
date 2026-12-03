@@ -97,9 +97,11 @@ Kubernetes global flags after the verb or rollout action. API writes use
 `gh api --method METHOD endpoint` or `glab api --method METHOD endpoint`, with
 an explicit endpoint and method before other flags. For GitLab, use
 `--hostname` after the method when a specific host is needed. The Bash hook
-uses the system's `shfmt` parser to identify these calls and rejects forms that
-would miss the managed checkpoint. The role does not parse external script
-files or set approval policy for other clients such as GitHub MCP.
+uses the system's `shfmt` parser to identify forms that would miss a managed
+rule. Codex evaluates literal command lists and direct forbidden commands
+itself. Quote arguments with shell metacharacters, such as GitHub API
+endpoints containing `{owner}` or `{repo}`. The role does not parse external
+script files or set approval policy for other clients such as GitHub MCP.
 
 ### Shell and hooks
 

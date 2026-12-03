@@ -69,12 +69,32 @@ def plain_word(part, quoted=False):
     kind = part["Type"]
     if kind == "Lit":
         value = part.get("Value", "")
-        return "\\" not in value and (
-            quoted or not re.search(r"^~|[*?\[\]]|\{[^{}]*(?:,|\.\.)[^{}]*\}", value)
-        )
+        if quoted:
+            return not re.search(r'\\[$"\\\x60\n]', value)
+        return not value.startswith("=") and not re.search(r"[{}*?\[\]\\~^#$\x60]", value)
     if kind == "DblQuoted":
         return not part.get("Dollar") and all(plain_word(p, quoted=True) for p in part.get("Parts", []))
     return kind == "SglQuoted" and not part.get("Dollar")
+
+
+def plain_statement(statement):
+    """Whether Codex can split this statement into literal command arguments."""
+    if any(statement.get(key) for key in ("Redirs", "Background", "Negated", "Coprocess", "Comments")):
+        return False
+    command = statement.get("Cmd", {})
+    if command.get("Type") == "BinaryCmd":
+        return command["Op"] in {"&&", "||", "|"} and all(
+            plain_statement(command[side]) for side in ("X", "Y")
+        )
+    args = command.get("Args", [])
+    return (
+        command.get("Type") == "CallExpr"
+        and not command.get("Assigns")
+        and bool(args)
+        and len(args[0]["Parts"]) == 1
+        and args[0]["Parts"][0]["Type"] == "Lit"
+        and all(plain_word(part) for word in args for part in word["Parts"])
+    )
 
 
 def calls(node):
@@ -264,8 +284,11 @@ def canonical_args(argv, rules, cwd):
 
 
 def problem(tree, rules, cwd, nested=False):
-    statements = tree.get("Stmts", [])
-    root = statements[0] if len(statements) == 1 and not nested else {}
+    # Codex's Bash parser discards the entire split if one statement needs
+    # shell evaluation. A nested shell is also opaque to the outer check.
+    visible_to_codex = not nested and not tree.get("Last") and all(
+        plain_statement(statement) for statement in tree.get("Stmts", [])
+    )
     for call in calls(tree):
         words = call["Args"]
         original = [word_value(word["Parts"]) for word in words]
@@ -292,24 +315,19 @@ def problem(tree, rules, cwd, nested=False):
         required = next((rule for rule in rules if matches(normalized, rule["pattern"])), None)
         if required is None:
             continue
+        prefix_length = len(required["pattern"])
+        if visible_to_codex and normalized[:prefix_length] == original[:prefix_length]:
+            continue
         if required["decision"] == "forbidden":
             return required["justification"]
-        direct = (
-            root.get("Cmd") is call
-            and not (root.get("Redirs") or root.get("Background") or root.get("Negated") or call.get("Assigns"))
-            and len(words[0]["Parts"]) == 1
-            and words[0]["Parts"][0]["Type"] == "Lit"
-            and all(plain_word(part) for word in words for part in word["Parts"])
-        )
-        if normalized[:len(required["pattern"])] != original[:len(required["pattern"])] or not direct:
-            prefix = " ".join(normalized[:len(required["pattern"])])
-            hint = ""
-            if program == "git":
-                hint = (" Use the tool's working directory for Git. If an option changes the repository "
-                        "or transport, ask the user to run that exact command.")
-            elif api_is_managed:
-                hint = " For a specific host, put --hostname after the method."
-            return f"Run {prefix} as a separate literal command for human approval.{hint}"
+        prefix = " ".join(normalized[:prefix_length])
+        hint = " Quote values with shell metacharacters and resolve variables in a separate call."
+        if program == "git":
+            hint += (" Use the tool's working directory for Git. If an option changes the repository "
+                     "or transport, ask the user to run that exact command.")
+        elif api_is_managed:
+            hint += " For a specific host, put --hostname after the method."
+        return f"Run {prefix} as a separate literal command for human approval.{hint}"
     return None
 
 
