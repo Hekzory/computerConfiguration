@@ -976,19 +976,47 @@
         enabled: true
       when: not (is_wsl | bool)
     # CONFIG - pnpm
-    - name: Install global pnpm packages
+    - name: Manage global pnpm packages
       # pnpm 11 links global bins into ~/.local/share/pnpm/bin and refuses to install
       # unless that dir is on PATH; inject it so this works regardless of the calling shell
       environment:
         PNPM_HOME: "{{ user_home }}/.local/share/pnpm"
         PATH: "{{ user_home }}/.local/share/pnpm/bin:{{ ansible_facts['env'].PATH }}"
-      community.general.pnpm:
-        name: "{{ item }}"
-        state: latest
-        global: true
-      loop:
-        - prettier # formatting in neovim and in general
-        - neovim # neovim integration
+      vars:
+        pnpm_global_packages:
+          - prettier # formatting in neovim and in general
+          - neovim # neovim integration
+        pnpm_global_installed: >-
+          {{ (pnpm_global_list.stdout | from_json | first | default({})).dependencies | default({}) }}
+        pnpm_global_managed: "{{ pnpm_global_packages | intersect(pnpm_global_installed | list) }}"
+      block:
+        # The pnpm module looks for a shared lockfile. pnpm 11+ keeps one per
+        # global package, so ask pnpm which packages actually need an install.
+        - name: List global pnpm packages
+          ansible.builtin.command: pnpm list --global --depth=0 --json
+          register: pnpm_global_list
+          check_mode: false
+          changed_when: false
+        - name: Check managed global pnpm packages for updates
+          ansible.builtin.command:
+            argv: "{{ ['pnpm', 'outdated', '--global', '--json'] + pnpm_global_managed }}"
+          register: pnpm_global_outdated
+          check_mode: false
+          changed_when: false
+          # Exit code 1 also signals available updates.
+          failed_when: >-
+            pnpm_global_outdated.rc not in [0, 1]
+            or 'error' in (pnpm_global_outdated.stdout | from_json)
+          when: pnpm_global_managed | length > 0
+        - name: Install global pnpm packages
+          community.general.pnpm:
+            name: "{{ item }}"
+            state: latest
+            global: true
+          loop: "{{ pnpm_global_packages }}"
+          when: >-
+            item not in pnpm_global_managed
+            or item in (pnpm_global_outdated.stdout | default('{}') | from_json)
 
     - name: Configure WiFi power saving and optimization
       become: true
