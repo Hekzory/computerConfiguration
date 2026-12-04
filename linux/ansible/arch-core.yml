@@ -1112,12 +1112,25 @@
     # systemd-resolved: tune TLS/DNSSEC/cache only; leave servers to NM per-connection.
     # Only where it's enabled: o-srv keeps it off because AdGuardHome owns port 53,
     # and a `restarted` handler on a disabled unit would quietly start it.
-    - name: Collect service facts (resolved gating below)
-      ansible.builtin.service_facts:
+    - name: Read the systemd-resolved unit status
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=UnitFileState,LoadState,ActiveState,SubState
+          - systemd-resolved.service
+      register: resolved_unit
+      check_mode: false
+      changed_when: false
+      failed_when: false
       when: not (is_wsl | bool)
     - name: Set resolved_enabled fact
       ansible.builtin.set_fact:
-        resolved_enabled: "{{ not (is_wsl | bool) and (ansible_facts.services['systemd-resolved.service'].status | default('')) == 'enabled' }}"
+        # service_facts also excluded masked, missing and failed units.
+        resolved_enabled: >-
+          {{ not (is_wsl | bool) and (resolved_unit.rc | default(1)) == 0
+             and 'UnitFileState=enabled' in resolved_unit.stdout_lines
+             and not (resolved_unit.stdout_lines | select('search', '=(not-found|masked|failed)$') | list) }}
 
     - name: Ensure systemd-resolved drop-in directory exists
       become: true
