@@ -1,0 +1,93 @@
+"""Scoped reads from VictoriaMetrics over stdio."""
+
+import logging
+from typing import Annotated, Any, Literal
+
+from mcp.server.caching import CacheHint
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+from client import Client, MetricsError, discovery_params, label_route, range_params, timestamp
+from results import expire_results
+from views import deliver, discovery_result, query_result
+
+mcp = MCPServer("victoriametrics", subscriptions=False, log_level="WARNING",
+                cache_hints={"tools/list": CacheHint(ttl_ms=300_000, scope="private")})
+read = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+client = Client()
+Json = dict[str, Any]
+Scope = Annotated[dict[str, str], Field(min_length=1, max_length=8)]
+Expression = Annotated[str, Field(min_length=1, max_length=8192)]
+Timestamp = Annotated[str, Field(min_length=1, max_length=40)] | int
+Step = Annotated[int, Field(ge=1, le=86400)]
+Timeout = Annotated[int, Field(ge=1, le=10)]
+Selectors = Annotated[tuple[Annotated[str, Field(min_length=1, max_length=2048)], ...], Field(max_length=8)]
+Limit = Annotated[int, Field(ge=1, le=500)]
+Profile = Annotated[str, Field(min_length=1, max_length=64)] | None
+Delivery = Literal["auto", "inline", "file"]
+
+
+@mcp.tool(annotations=read)
+def query(query: Expression, scope: Scope, *, time: Timestamp | None = None, profile: Profile = None,
+          timeout_seconds: Timeout = 8, delivery: Delivery = "auto") -> Json:
+    """Run instant MetricsQL. Scope uses exact values (e.g. cloud_namespace or mesh_cluster).
+    Use delivery=file for a local JSON path to filter with jq."""
+    params = [("query", query), ("timeout", f"{timeout_seconds}s")]
+    if time is not None:
+        params.append(("time", timestamp(time).isoformat()))
+    result = client.get("query", profile=profile, scope=scope, params=params)
+    return deliver(query_result(result), delivery)
+
+
+@mcp.tool(annotations=read)
+def query_range(query: Expression, scope: Scope, start: Timestamp, end: Timestamp, step_seconds: Step, *,
+                view: Literal["summary", "points"] = "summary", profile: Profile = None,
+                timeout_seconds: Timeout = 8, delivery: Delivery = "auto") -> Json:
+    """Read a range with an exact scope. Summary returns first/last points and extrema per series.
+    Select view=points for the standard VictoriaMetrics matrix. Use delivery=file for jq."""
+    params = [("query", query), ("timeout", f"{timeout_seconds}s"), *range_params(start, end, step_seconds)]
+    result = client.get("query_range", profile=profile, scope=scope, params=params)
+    return deliver(query_result(result, summary=view == "summary"), delivery)
+
+
+def discover(route, scope, match, start, end, limit, profile, delivery):
+    params = discovery_params(start, end, match, limit)
+    result = client.get(route, profile=profile, scope=scope, params=params)
+    return deliver(discovery_result(result, limit), delivery)
+
+
+@mcp.tool(annotations=read)
+def labels(scope: Scope, *, match: Selectors = (), start: Timestamp | None = None, end: Timestamp | None = None,
+           limit: Limit = 50, profile: Profile = None, delivery: Delivery = "auto") -> Json:
+    """List label names in scope. Pass metric selectors in match and a time window if needed."""
+    return discover("labels", scope, match, start, end, limit, profile, delivery)
+
+
+@mcp.tool(annotations=read)
+def label_values(label: Annotated[str, Field(min_length=1, max_length=256)], scope: Scope, *,
+                 match: Selectors = (), start: Timestamp | None = None, end: Timestamp | None = None,
+                 limit: Limit = 50, profile: Profile = None, delivery: Delivery = "auto") -> Json:
+    """List values of a label in scope. Use __name__ for metric names."""
+    return discover(label_route(label), scope, match, start, end, limit, profile, delivery)
+
+
+@mcp.tool(annotations=read)
+def series(scope: Scope, match: Selectors, *, start: Timestamp | None = None, end: Timestamp | None = None,
+           limit: Limit = 50, profile: Profile = None, delivery: Delivery = "auto") -> Json:
+    """Find series by one or more metric selectors. Each match is scoped.
+    Use delivery=file to inspect the series labels with jq."""
+    if not match:
+        raise MetricsError("Pass at least one metric selector in match.")
+    return discover("series", scope, match, start, end, limit, profile, delivery)
+
+
+if __name__ == "__main__":
+    try:
+        expire_results()
+    except (OSError, MetricsError):
+        logging.getLogger(__name__).warning("Could not clean the local VictoriaMetrics result cache.")
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        client.close()

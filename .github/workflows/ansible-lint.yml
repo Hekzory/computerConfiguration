@@ -81,6 +81,8 @@ jobs:
           timeout 30s "$codex_test_env/bin/python" -m unittest discover -s tests -p 'test_*.py' -v
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/jira-mcp-tests" "$codex_test_env/bin/uv" run \
             --locked --project roles/codex_corporate/files/jira-mcp python tests/jira_mcp.py
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/victoriametrics-mcp-tests" "$codex_test_env/bin/uv" run \
+            --locked --project roles/codex_corporate/files/victoriametrics-mcp python tests/victoriametrics_mcp.py
       - name: fish -n on every shipped fish file
         run: find linux/ansible/user_home/.config/fish linux/ansible/roles/claude/files/user_home/.config/fish -name '*.fish' -print0 | xargs -0 -n1 -t fish -n
       - name: stylua --check init.lua

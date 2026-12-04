@@ -65,6 +65,14 @@ class Corporate(unittest.TestCase):
                     expected_tools[function.name] = {'approval_mode': mode}
         self.assertEqual(jira['tools'], expected_tools)
         self.assertEqual(jira['command'], '{{ user_home }}/.local/share/jira-mcp/.venv/bin/python')
+        vm = policy['mcp_servers'].pop('victoriametrics')
+        allowed = {'query', 'query_range', 'labels', 'label_values', 'series'}
+        self.assertEqual(set(vm['enabled_tools']), allowed)
+        self.assertEqual(vm['default_tools_approval_mode'], 'prompt')
+        self.assertEqual(vm['tools'], {name: {'approval_mode': 'approve'} for name in allowed})
+        self.assertEqual(vm['command'], '{{ user_home }}/.local/share/victoriametrics-mcp/.venv/bin/python')
+        defaults = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
+        self.assertNotIn('victoriametrics', defaults['codex_corporate_skill_names'])
         self.assertEqual(set(policy['mcp_servers']), set(expected))
         for name, server in policy['mcp_servers'].items():
             self.assertEqual(set(server['enabled_tools']), expected[name])
