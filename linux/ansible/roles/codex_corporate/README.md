@@ -104,6 +104,10 @@ url = "https://metrics.example.test"
 tenant = "0"
 ```
 
+Profiles default to HTTP/1.1. Set `http2 = true` on a profile whose endpoint
+supports HTTP/2. The HTTP transport uses h2c prior knowledge. The HTTPS
+transport requires HTTP/2 over TLS. The setting applies only to that profile.
+
 Use `~/.config/victoriametrics/workflow.md` for private profile names,
 label conventions and examples. Installation repoints the Codex skill link
 and leaves the external skill source available for rollback until verification.
@@ -117,6 +121,14 @@ responses also go to a file automatically. The private cache lives at
 `~/.cache/victoriametrics-mcp/results`. The server deletes its files older
 than three days at startup and before writing a new result. Copy a result
 into the workspace to keep it longer.
+
+Successful complete responses with explicit timestamps or bounds are cached
+for 10 seconds per process, up to 32 entries and 4 MiB of response bodies.
+The same upstream response can produce a range summary or a JSON file.
+Instant queries at the current time and discovery with a moving window
+always fetch fresh data. Set `nocache=true` on `query` or `query_range`
+to bypass both the process cache and VictoriaMetrics query caching.
+Set `deny_partial_response=true` to require a complete result.
 
 The workstation role configures the MCP entry point. To enforce MCP-only
 network access, run the agent shell without direct access to vmselect and

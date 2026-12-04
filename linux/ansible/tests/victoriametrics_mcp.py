@@ -52,6 +52,7 @@ class Fixture(BaseHTTPRequestHandler):
             values = ([[i * 60, "0.123456789012345"] for i in range(241)] if query == "long" else
                       [[0, "NaN"], [60, "7"], [120, "1"], [180, "7"], [240, "+Inf"]])
             data = {"resultType": "matrix", "result": [{"metric": {"service": "sample"}, "values": values}]}
+            partial = query == "partial"
         elif route == "labels":
             data = ["job", "service"]
         elif route == "label/job/values":
@@ -183,7 +184,96 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(args["limit"], ["3"] if "/label/" in path else ["51"])
 
 
+    async def test_query_options_and_fixed_time_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+            directory = Path(tmp)
+            fixture = http_fixture(cleanup)
+            config = setup_config(directory, fixture)
+            params = StdioServerParameters(
+                command=sys.executable, args=[str(RUNTIME / "server.py")],
+                env={"VICTORIAMETRICS_CONFIG": str(config), "VICTORIAMETRICS_RESULT_DIR": str(directory / "results")},
+            )
+            scope = {"cloud_namespace": "demo", "cloud_service": "service"}
+            instant = {"query": "up", "scope": scope, "time": 60}
+            span = {"query": "up", "scope": scope, "start": 0, "end": 240, "step_seconds": 60}
+            async with McpClient(params) as session:
+                async def read(tool, arguments, *, error=False):
+                    result = await session.call_tool(tool, arguments)
+                    self.assertEqual(result.is_error, error, result.content)
+                    return result.structured_content
+
+                original = await read("query", instant)
+                same_time = {**instant, "time": "1970-01-01T00:01:00Z", "scope": dict(reversed(scope.items()))}
+                self.assertEqual(await read("query", same_time), original)
+                self.assertEqual(len(fixture.requests), 1)
+                await read("query", {**instant, "profile": "second"})
+                await read("query", {**instant, "scope": {"cloud_namespace": "other"}})
+                self.assertEqual(len(fixture.requests), 3)
+
+                before = len(fixture.requests)
+                for _ in range(2):
+                    await read("query", {**instant, "nocache": True, "deny_partial_response": True})
+                self.assertEqual(len(fixture.requests), before + 2)
+                for route, args in fixture.requests[-2:]:
+                    self.assertTrue(route.endswith("/query"))
+                    self.assertEqual(args["nocache"], ["1"])
+                    self.assertEqual(args["deny_partial_response"], ["1"])
+
+                before = len(fixture.requests)
+                no_time = {key: value for key, value in instant.items() if key != "time"}
+                for _ in range(2):
+                    await read("query", no_time)
+                self.assertEqual(len(fixture.requests), before + 2)
+
+                before = len(fixture.requests)
+                await read("query", {**instant, "query": "partial"})
+                await read("query", {**instant, "query": "partial"})
+                await read("query", {**instant, "query": "partial", "deny_partial_response": True}, error=True)
+                self.assertEqual(len(fixture.requests), before + 3)
+
+                before = len(fixture.requests)
+                summary = await read("query_range", span)
+                receipt = await read("query_range", {**span, "view": "points", "delivery": "file"})
+                self.assertEqual(len(fixture.requests), before + 1)
+                points = json.loads(Path(receipt["file"]).read_text())["data"]["result"][0]["values"]
+                self.assertEqual(summary["data"]["result"][0]["summary"]["points"], len(points))
+                await read("query_range", {**span, "nocache": True, "deny_partial_response": True})
+                route, args = fixture.requests[-1]
+                self.assertTrue(route.endswith("/query_range"))
+                self.assertEqual(args["nocache"], ["1"])
+                self.assertEqual(args["deny_partial_response"], ["1"])
+                await read("query_range", {**span, "query": "partial", "deny_partial_response": True}, error=True)
+
+                discovery = {"scope": scope, "start": 0, "end": 60}
+                before = len(fixture.requests)
+                await read("labels", discovery)
+                await read("labels", discovery)
+                await read("labels", {"scope": scope})
+                await read("labels", {"scope": scope})
+                self.assertEqual(len(fixture.requests), before + 3)
+
+
 class LocalPolicy(unittest.TestCase):
+    def test_cache_expires_and_evicts_by_bytes_and_entry_count(self):
+        with patch("client.CACHE_MAX_BYTES", 5), patch("client.CACHE_MAX_ENTRIES", 2), patch("client.monotonic") as clock:
+            cache = client.ResponseCache()
+            clock.return_value = 100
+            cache.put("first", b"12")
+            cache.put("second", b"12")
+            clock.return_value = 105
+            self.assertEqual(cache.get("first"), b"12")
+            cache.put("third", b"3")
+            self.assertIsNone(cache.get("second"))
+            cache.put("fourth", b"4567")
+            self.assertIsNone(cache.get("first"))
+            self.assertEqual(cache.get("third"), b"3")
+            cache.put("oversized", b"123456")
+            self.assertIsNone(cache.get("oversized"))
+            clock.return_value = 115
+            self.assertIsNone(cache.get("fourth"))
+            self.assertIsNone(cache.get("third"))
+            self.assertEqual(cache.size, 0)
+
     def test_bounded_response_and_private_results(self):
         with ExitStack() as cleanup:
             directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
@@ -230,13 +320,20 @@ class LocalPolicy(unittest.TestCase):
             config = Path(temp) / "config.toml"
             with patch.dict(os.environ, {"VICTORIAMETRICS_CONFIG": str(config)}):
                 with self.assertRaisesRegex(client.MetricsError, "Set up local"):
-                    client.profile_url(None)
+                    client.read_profile(None)
+                for value in ("true", "false"):
+                    config.write_text(f'[profiles.test]\nurl = "http://example.test"\nhttp2 = {value}\n')
+                    self.assertEqual(client.read_profile(None),
+                                     ("http://example.test/select/0/prometheus/api/v1", value == "true"))
+                config.write_text('[profiles.test]\nurl = "http://example.test"\nhttp2 = "true"\n')
+                with self.assertRaisesRegex(client.MetricsError, "http2"):
+                    client.read_profile(None)
                 for value in ["file:///tmp", "http://user:token@example.test",
                               "http://example.test/custom", "http://example.test:bad", "http://example.test?query=x"]:
                     with self.subTest(value=value):
                         config.write_text(f"[profiles.test]\nurl = {json.dumps(value)}\n")
                         with self.assertRaises(client.MetricsError):
-                            client.profile_url(None)
+                            client.read_profile(None)
             self.assertEqual(client.scope_selector({"cloud_service": 'service"other'}),
                              r'{cloud_service="service\"other"}')
             with self.assertRaises(client.MetricsError):
