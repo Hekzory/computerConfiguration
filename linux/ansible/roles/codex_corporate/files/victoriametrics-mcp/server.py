@@ -21,7 +21,14 @@ Scope = Annotated[dict[str, str], Field(min_length=1, max_length=8)]
 Expression = Annotated[str, Field(min_length=1, max_length=8192)]
 Timestamp = Annotated[str, Field(min_length=1, max_length=40)] | int
 Step = Annotated[int, Field(ge=1, le=86400)]
-Timeout = Annotated[int, Field(ge=1, le=10)]
+DEFAULT_TIMEOUT_SECONDS = 8
+MAX_TIMEOUT_SECONDS = 10
+Timeout = Annotated[int, Field(
+    ge=1,
+    le=MAX_TIMEOUT_SECONDS,
+    description=f"Query time budget in seconds from 1 to {MAX_TIMEOUT_SECONDS}. "
+                f"Omit for the {DEFAULT_TIMEOUT_SECONDS}-second default.",
+)]
 Selectors = Annotated[tuple[Annotated[str, Field(min_length=1, max_length=2048)], ...], Field(max_length=8)]
 Limit = Annotated[int, Field(ge=1, le=500)]
 Profile = Annotated[str, Field(min_length=1, max_length=64)] | None
@@ -30,7 +37,7 @@ Delivery = Literal["auto", "inline", "file"]
 
 @mcp.tool(annotations=read)
 def query(query: Expression, scope: Scope, *, time: Timestamp | None = None, profile: Profile = None,
-          timeout_seconds: Timeout = 8, delivery: Delivery = "auto", nocache: bool = False,
+          timeout_seconds: Timeout = DEFAULT_TIMEOUT_SECONDS, delivery: Delivery = "auto", nocache: bool = False,
           deny_partial_response: bool = False) -> Json:
     """Run instant MetricsQL. Scope uses exact values (e.g. cloud_namespace or mesh_cluster).
     Use delivery=file for jq. nocache bypasses MCP and VictoriaMetrics caching.
@@ -46,7 +53,7 @@ def query(query: Expression, scope: Scope, *, time: Timestamp | None = None, pro
 @mcp.tool(annotations=read)
 def query_range(query: Expression, scope: Scope, start: Timestamp, end: Timestamp, step_seconds: Step, *,
                 view: Literal["summary", "points"] = "summary", profile: Profile = None,
-                timeout_seconds: Timeout = 8, delivery: Delivery = "auto", nocache: bool = False,
+                timeout_seconds: Timeout = DEFAULT_TIMEOUT_SECONDS, delivery: Delivery = "auto", nocache: bool = False,
                 deny_partial_response: bool = False) -> Json:
     """Read a range with an exact scope. Summary returns first/last points and extrema per series.
     Select view=points for the standard matrix. Use delivery=file for jq. nocache bypasses
