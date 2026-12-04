@@ -38,9 +38,13 @@ class Fixture(BaseHTTPRequestHandler):
         status, headers = 200, {}
         data = None
         partial = False
+        error = None
         if route == "query":
             if query == "redirect":
                 status, headers = 302, {"Location": "/redirect-target"}
+            elif query == "sample_limit":
+                status = 422
+                error = "storage.test: cannot select more than -search.maxSamplesPerQuery=1000000000 samples"
             elif query == "bad":
                 status = 422
             elif query == "empty":
@@ -61,7 +65,10 @@ class Fixture(BaseHTTPRequestHandler):
             data = [{"__name__": "up", "job": "first"}]
         else:
             status = 404
-        body = json.dumps({"status": "success" if status == 200 else "error", "isPartial": partial, "data": data}).encode()
+        response = {"status": "success" if status == 200 else "error", "isPartial": partial, "data": data}
+        if error:
+            response["error"] = error
+        body = json.dumps(response).encode()
         self.send_response(status)
         for key, value in headers.items():
             self.send_header(key, value)
@@ -98,6 +105,11 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({tool.name for tool in catalog.tools},
                                  {"query", "query_range", "labels", "label_values", "series"})
                 self.assertTrue(all(tool.annotations.read_only_hint for tool in catalog.tools))
+                for tool in catalog.tools:
+                    if tool.name in {"query", "query_range"}:
+                        timeout = tool.input_schema["properties"]["timeout_seconds"]
+                        self.assertEqual((timeout["minimum"], timeout["maximum"], timeout["default"]), (1, 10, 8))
+                        self.assertIn("1 to 10", timeout["description"])
 
                 async def read(tool, args):
                     reply = await session.call_tool(tool, args)
@@ -153,6 +165,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 for tool, args in [
                     ("query", {**instant, "scope": {"cloud_dc": "a"}}),
                     ("query", {**instant, "profile": "unknown"}),
+                    ("query", {**instant, "timeout_seconds": 25}),
                     ("query", {**instant, "time": "2026-11-30T11:00:00"}),
                     ("query_range", {**instant, **span, "step_seconds": 1, "end": 86400}),
                     ("query_range", {**instant, **span, "end": 0, "start": 60}),
@@ -166,6 +179,11 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await session.call_tool("query_range",
                                 {**instant, **span, "query": "long", "end": 14400,
                                  "view": "points", "delivery": "inline"})).is_error)
+                limited = await session.call_tool("query", {**instant, "query": "sample_limit"})
+                self.assertTrue(limited.is_error)
+                self.assertIn("Shorten the MetricsQL lookback", limited.content[0].text)
+                self.assertNotIn("storage.test", limited.content[0].text)
+
                 for query in ["bad", "redirect"]:
                     self.assertTrue((await session.call_tool("query", {**instant, "query": query})).is_error)
 
