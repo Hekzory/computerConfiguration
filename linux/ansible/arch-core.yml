@@ -7,6 +7,37 @@
     is_wsl: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"
     pacman_parallel_downloads: 16
     suppress_pam_systemd_home_warning: true
+    git_preferences:
+      diff.indentHeuristic: "true"
+      diff.algorithm: "histogram"
+      diff.colorMoved: "default"
+      core.pager: "delta"
+      interactive.diffFilter: "delta --color-only"
+      delta.navigate: "true"
+      merge.conflictstyle: "zdiff3"
+      pull.rebase: "true"  # rebase instead of merge on pull
+      rebase.autoStash: "true"  # auto-stash before rebase
+      rebase.updateRefs: "true"
+      push.default: "current"  # push current branch
+      push.autoSetupRemote: "true"  # auto-track remote
+      fetch.prune: "true"  # remove deleted remote branches
+      fetch.pruneTags: "true"
+      core.preloadindex: "true"
+      core.untrackedCache: "true"
+      help.autocorrect: "20"  # auto-correct typos after 2 sec
+      rerere.enabled: "true" # smarter conflict resolution
+      branch.sort: "-committerdate"  # git branch: last touched first, not alphabetical
+      column.ui: "auto"  # branch/tag/status lists in columns when stdout is a tty
+    github_signing_patterns:
+      - https://github.com/**
+      - git@github.com:*/**
+      - ssh://git@github.com/**
+      - ssh://git@ssh.github.com:443/**
+    github_signing_prefix: "includeIf.hasconfig:remote.*.url:"
+    github_signing_include: "~/.config/git/github-signing.inc"
+    # --null uses a newline between key and value, and NUL between records.
+    git_global_entries: >-
+      {{ git_global_config.stdout | regex_findall('([^\x00\n]+)(?:\n([^\x00]*))?\x00') }}
   handlers:
     - name: Apply sysctl
       become: true
@@ -264,34 +295,40 @@
           - networkmanager # Network whisperer
         state: present
     # CONFIG - GIT
+    - name: Read managed global Git settings together
+      vars:
+        git_managed_keys: >-
+          {{ (git_preferences | map('lower') | list)
+             + (github_signing_patterns | map('regex_replace', '^', github_signing_prefix | lower)
+                | map('regex_replace', '$', '.path') | list) }}
+      # Git lowercases the section and variable, but not the subsection.
+      # Match git_config's global scope, includes and working directory.
+      ansible.builtin.command:
+        chdir: /
+        argv:
+          - git
+          - config
+          - --global
+          - --includes
+          - --null
+          - --get-regexp
+          - "{{ '^(' ~ (git_managed_keys | map('regex_escape') | join('|')) ~ ')$' }}"
+      register: git_global_config
+      check_mode: false
+      changed_when: false
+      failed_when: git_global_config.rc not in [0, 1]
+
     - name: Set gitconfig to personal preference at ~/.gitconfig
       community.general.git_config:
         scope: global
-        name: "{{ item.name }}"
+        name: "{{ item.key }}"
         value: "{{ item.value }}"
-      loop:
-        - {name: "diff.indentHeuristic", value: "true"}
-        - {name: "diff.algorithm", value: "histogram"}
-        - {name: "diff.colorMoved", value: "default"}
-        - {name: "core.pager", value: "delta"}
-        - {name: "interactive.diffFilter", value: "delta --color-only"}
-        - {name: "delta.navigate", value: "true"}
-        - {name: "merge.conflictstyle", value: "zdiff3"}
-        - {name: "pull.rebase", value: "true"}  # rebase instead of merge on pull
-        - {name: "rebase.autoStash", value: "true"}  # auto-stash before rebase
-        - {name: "rebase.updateRefs", value: "true"}
-        - {name: "push.default", value: "current"}  # push current branch
-        - {name: "push.autoSetupRemote", value: "true"}  # auto-track remote
-        - {name: "fetch.prune", value: "true"}  # remove deleted remote branches
-        - {name: "fetch.pruneTags", value: "true"}
-        - {name: "core.preloadindex", value: "true"}
-        - {name: "core.untrackedCache", value: "true"}
-        - {name: "help.autocorrect", value: "20"}  # auto-correct typos after 2 sec
-        - {name: "rerere.enabled", value: "true"} # smarter conflict resolution
-        - {name: "branch.sort", value: "-committerdate"}  # git branch: last touched first, not alphabetical
-        - {name: "column.ui", value: "auto"}  # branch/tag/status lists in columns when stdout is a tty
+      loop: "{{ git_preferences | dict2items }}"
       loop_control:
-        label: "{{ item.name }}"
+        label: "{{ item.key }}"
+      when: >-
+        (git_global_entries | selectattr('0', 'equalto', item.key | lower) | map(attribute='1') | list)
+        != [item.value]
     - name: Create the user's SSH directory
       ansible.builtin.file:
         path: "{{ user_home }}/.ssh"
@@ -320,15 +357,16 @@
       changed_when: true
       when: github_signing_key is changed and not ansible_check_mode
     - name: Use SSH commit signing in repositories with a GitHub remote
+      vars:
+        git_signing_key: "{{ (github_signing_prefix | lower) ~ item ~ '.path' }}"
       community.general.git_config:
         scope: global
-        name: "includeIf.hasconfig:remote.*.url:{{ item }}.path"
-        value: "~/.config/git/github-signing.inc"
-      loop:
-        - "https://github.com/**"
-        - "git@github.com:*/**"
-        - "ssh://git@github.com/**"
-        - "ssh://git@ssh.github.com:443/**"
+        name: "{{ github_signing_prefix }}{{ item }}.path"
+        value: "{{ github_signing_include }}"
+      loop: "{{ github_signing_patterns }}"
+      when: >-
+        (git_global_entries | selectattr('0', 'equalto', git_signing_key) | map(attribute='1') | list)
+        != [github_signing_include]
     # CONFIG - OPTIMIZATION AND COMPATIBILITY
     - name: Fstab - change relatime to noatime
       become: true
@@ -338,66 +376,98 @@
         regexp: '\brelatime\b'  # single quotes: keep literal \b word-boundaries (double quotes make YAML emit a backspace byte)
         replace: "noatime"
         backup: true
-    - name: Ensure file exists
+    - name: Manage kernel tuning
       become: true
-      ansible.builtin.copy:
-        content: ""
-        dest: "/etc/sysctl.d/99-sysctl.conf"
-        force: false
-        group: root
-        owner: root
-        mode: u+rw,g+r,o+r
-    - name: Configure sysctl for better performance
-      become: true
-      failed_when: false # some of them might not be applied dynamically or at all in some systems
-      ansible.posix.sysctl:
-        name: "{{ item.key }}"
-        value: "{{ item.value }}"
-        sysctl_set: true
-        sysctl_file: "/etc/sysctl.d/99-sysctl.conf"
-        state: present
-        reload: false
-      when: not ((item.skip_wsl | default(false)) and (is_wsl | bool))
-      loop:
-        - {key: "net.core.somaxconn", value: "8192"}
-        - {key: "net.ipv4.tcp_fastopen", value: "3"}
-        # desktops: off, frees a PMU counter; headless: on, feeds the hardlockup detector
-        - {key: "kernel.nmi_watchdog", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # Lockup self-reboot (headless): a CPU stuck >26s in kernel space panics the box and
-        # kernel.panic reboots it 10s later, so a wedged server is back in ~2min instead of
-        # hanging deaf until someone notices (o-srv 2026-07-30: one dead core, 4h down).
-        # Desktops keep the defaults (0 = log and keep hanging): a human sees the trace
-        # on screen and presses reset themselves.
-        # WSL has no display manager, so it counts as headless; it keeps the kernel's own
-        # lockup settings instead.
-        - {key: "kernel.softlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        - {key: "kernel.hardlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # Same for an oops: on a headless box it panics, and kernel.panic reboots it,
-        # instead of leaving a half-dead kernel running (a killed kworker, locks held).
-        # Desktops keep 0: they have panic=0, so a panic there would freeze the
-        # whole session where an oops usually leaves it usable.
-        - {key: "kernel.panic_on_oops", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # seconds from panic to reboot; WSL: -1 = reboot at once, same as WSL's own
-        # panic=-1 boot flag and CONFIG_PANIC_TIMEOUT=-1
-        - {key: "kernel.panic", value: "{{ '-1' if (is_wsl | bool) else ('10' if (is_headless | bool) else '0') }}"}
-        - {key: "kernel.split_lock_mitigate", value: "0"} # Let split-lock programs run instead of killing them
-        - {key: "net.core.default_qdisc", value: "fq"}
-        - {key: "net.ipv4.tcp_congestion_control", value: "bbr"}
-        - {key: "net.ipv4.tcp_max_syn_backlog", value: "8192"}
-        - {key: "net.ipv4.tcp_mtu_probing", value: "1"}
-        - {key: "net.ipv4.tcp_slow_start_after_idle", value: "0"}
-        - {key: "net.ipv4.tcp_ecn", value: "1"} # ECN for better congestion control with bbr
-        - {key: "net.ipv4.tcp_tw_reuse", value: "1"} # Reuse TIME_WAIT sockets (safe for client)
-        # Allow larger per-socket buffers
-        - {key: "net.core.rmem_max", value: "67108864"}        # 64 MiB
-        - {key: "net.core.wmem_max", value: "67108864"}        # 64 MiB
-        - {key: "net.core.rmem_default", value: "1048576"}     # 1 MiB
-        - {key: "net.core.wmem_default", value: "1048576"}     # 1 MiB
-        - {key: "net.ipv4.udp_rmem_min", value: "16384"}
-        - {key: "net.ipv4.udp_wmem_min", value: "16384"}
-      loop_control:
-        label: "{{ item.key }}"
-      notify: sysctl_changed
+      vars:
+        sysctl_config_path: /etc/sysctl.d/99-sysctl.conf
+        sysctl_settings:
+          - {key: "net.core.somaxconn", value: "8192"}
+          - {key: "net.ipv4.tcp_fastopen", value: "3"}
+          # desktops: off, frees a PMU counter; headless: on, feeds the hardlockup detector
+          - {key: "kernel.nmi_watchdog", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # Lockup self-reboot (headless): a CPU stuck >26s in kernel space panics the box and
+          # kernel.panic reboots it 10s later, so a wedged server is back in ~2min instead of
+          # hanging deaf until someone notices (o-srv 2026-07-30: one dead core, 4h down).
+          # Desktops keep the defaults (0 = log and keep hanging): a human sees the trace
+          # on screen and presses reset themselves.
+          # WSL has no display manager, so it counts as headless; it keeps the kernel's own
+          # lockup settings instead.
+          - {key: "kernel.softlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          - {key: "kernel.hardlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # Same for an oops: on a headless box it panics, and kernel.panic reboots it,
+          # instead of leaving a half-dead kernel running (a killed kworker, locks held).
+          # Desktops keep 0: they have panic=0, so a panic there would freeze the
+          # whole session where an oops usually leaves it usable.
+          - {key: "kernel.panic_on_oops", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # seconds from panic to reboot; WSL: -1 = reboot at once, same as WSL's own
+          # panic=-1 boot flag and CONFIG_PANIC_TIMEOUT=-1
+          - {key: "kernel.panic", value: "{{ '-1' if (is_wsl | bool) else ('10' if (is_headless | bool) else '0') }}"}
+          - {key: "kernel.split_lock_mitigate", value: "0"} # Let split-lock programs run instead of killing them
+          - {key: "net.core.default_qdisc", value: "fq"}
+          - {key: "net.ipv4.tcp_congestion_control", value: "bbr"}
+          - {key: "net.ipv4.tcp_max_syn_backlog", value: "8192"}
+          - {key: "net.ipv4.tcp_mtu_probing", value: "1"}
+          - {key: "net.ipv4.tcp_slow_start_after_idle", value: "0"}
+          - {key: "net.ipv4.tcp_ecn", value: "1"} # ECN for better congestion control with bbr
+          - {key: "net.ipv4.tcp_tw_reuse", value: "1"} # Reuse TIME_WAIT sockets (safe for client)
+          # Allow larger per-socket buffers
+          - {key: "net.core.rmem_max", value: "67108864"}        # 64 MiB
+          - {key: "net.core.wmem_max", value: "67108864"}        # 64 MiB
+          - {key: "net.core.rmem_default", value: "1048576"}     # 1 MiB
+          - {key: "net.core.wmem_default", value: "1048576"}     # 1 MiB
+          - {key: "net.ipv4.udp_rmem_min", value: "16384"}
+          - {key: "net.ipv4.udp_wmem_min", value: "16384"}
+        # Keep every file assignment. A write can deduplicate the file before
+        # a later key is applied, so only skip keys with one matching entry.
+        sysctl_live_values: >-
+          {{ dict(sysctl_live.stdout_lines | default([]) | select('search', '=')
+                  | map('split', '=', 1) | map('map', 'trim') | map('list')) }}
+        sysctl_file_entries: >-
+          {{ (sysctl_file.content | default('') | b64decode | regex_findall('[^\r\n]+'))
+             | map('trim') | reject('match', '^[#;]') | select('search', '=')
+             | map('split', '=', 1) | map('map', 'trim') | map('list') }}
+      block:
+        - name: Ensure the sysctl configuration file exists
+          ansible.builtin.copy:
+            content: ""
+            dest: "{{ sysctl_config_path }}"
+            force: false
+            group: root
+            owner: root
+            mode: u+rw,g+r,o+r
+
+        - name: Read managed live sysctl values together
+          ansible.builtin.command:
+            argv: "{{ ['sysctl', '-e'] + (sysctl_settings | map(attribute='key') | list) }}"
+          register: sysctl_live
+          check_mode: false
+          changed_when: false
+          failed_when: false
+
+        - name: Read persistent sysctl values once
+          ansible.builtin.slurp:
+            src: "{{ sysctl_config_path }}"
+          register: sysctl_file
+          failed_when: false  # The planned file may be absent in check mode.
+
+        - name: Configure sysctl for better performance
+          failed_when: false # some of them might not be applied dynamically or at all in some systems
+          ansible.posix.sysctl:
+            name: "{{ item.key }}"
+            value: "{{ item.value }}"
+            sysctl_set: true
+            sysctl_file: "{{ sysctl_config_path }}"
+            state: present
+            reload: false
+          when:
+            - not ((item.skip_wsl | default(false)) and (is_wsl | bool))
+            - >-
+              sysctl_live_values.get(item.key) != item.value
+              or (sysctl_file_entries | selectattr('0', 'equalto', item.key) | map(attribute='1') | list) != [item.value]
+          loop: "{{ sysctl_settings }}"
+          loop_control:
+            label: "{{ item.key }}"
+          notify: sysctl_changed
 
     - name: Disable unnecessary services
       become: true
@@ -1042,12 +1112,25 @@
     # systemd-resolved: tune TLS/DNSSEC/cache only; leave servers to NM per-connection.
     # Only where it's enabled: o-srv keeps it off because AdGuardHome owns port 53,
     # and a `restarted` handler on a disabled unit would quietly start it.
-    - name: Collect service facts (resolved gating below)
-      ansible.builtin.service_facts:
+    - name: Read the systemd-resolved unit status
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=UnitFileState,LoadState,ActiveState,SubState
+          - systemd-resolved.service
+      register: resolved_unit
+      check_mode: false
+      changed_when: false
+      failed_when: false
       when: not (is_wsl | bool)
     - name: Set resolved_enabled fact
       ansible.builtin.set_fact:
-        resolved_enabled: "{{ not (is_wsl | bool) and (ansible_facts.services['systemd-resolved.service'].status | default('')) == 'enabled' }}"
+        # service_facts also excluded masked, missing and failed units.
+        resolved_enabled: >-
+          {{ not (is_wsl | bool) and (resolved_unit.rc | default(1)) == 0
+             and 'UnitFileState=enabled' in resolved_unit.stdout_lines
+             and not (resolved_unit.stdout_lines | select('search', '=(not-found|masked|failed)$') | list) }}
 
     - name: Ensure systemd-resolved drop-in directory exists
       become: true
