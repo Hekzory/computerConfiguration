@@ -1,11 +1,13 @@
 """Read-only VictoriaMetrics API with fixed routes, scope and request budgets."""
 
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
 import re
-import time
+from threading import Lock
+from time import monotonic
 import tomllib
 from urllib.parse import urlsplit
 
@@ -17,6 +19,9 @@ MAX_POINTS_PER_SERIES = 2_000
 MAX_POINTS = 100_000
 MAX_SERIES = 500
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+CACHE_TTL_SECONDS = 10
+CACHE_MAX_BYTES = 4 * 1024 * 1024
+CACHE_MAX_ENTRIES = 32
 IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 SCOPE_KEYS = {
     "cloud_namespace", "cloud_service", "cloud_product", "cloud_instance",
@@ -30,7 +35,7 @@ class MetricsError(ToolError):
     pass
 
 
-def profile_url(name):
+def read_profile(name):
     config = Path(os.environ.get("VICTORIAMETRICS_CONFIG", Path.home() / ".config/victoriametrics/config.toml"))
     try:
         with config.open("rb") as source:
@@ -55,6 +60,9 @@ def profile_url(name):
         raise MetricsError("Invalid VictoriaMetrics profile.")
     origin = profile.get("url")
     tenant = profile.get("tenant", "0")
+    http2 = profile.get("http2", False)
+    if not isinstance(http2, bool):
+        raise MetricsError("Set profile http2 to true or false.")
     try:
         parsed = urlsplit(origin) if isinstance(origin, str) else urlsplit("")
         valid_origin = (parsed.scheme in {"http", "https"} and bool(parsed.hostname) and
@@ -66,7 +74,7 @@ def profile_url(name):
         valid_origin = False
     if not valid_origin or not isinstance(tenant, str) or not re.fullmatch(r"[0-9]+(?::[0-9]+)?", tenant):
         raise MetricsError("Set the profile URL to an HTTP(S) origin and tenant to a numeric string.")
-    return f"{parsed.scheme}://{parsed.netloc}/select/{tenant}/prometheus/api/v1"
+    return f"{parsed.scheme}://{parsed.netloc}/select/{tenant}/prometheus/api/v1", http2
 
 
 def scope_selector(scope):
@@ -118,31 +126,101 @@ def label_route(name):
     return f"label/{name}/values"
 
 
+class ResponseCache:
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.size = 0
+        self.lock = Lock()
+
+    def get(self, key):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is None:
+                return None
+            expires, body = entry
+            if monotonic() >= expires:
+                del self.entries[key]
+                self.size -= len(body)
+                return None
+            self.entries.move_to_end(key)
+            return body
+
+    def put(self, key, body):
+        if len(body) > CACHE_MAX_BYTES:
+            return
+        with self.lock:
+            previous = self.entries.pop(key, None)
+            if previous is not None:
+                self.size -= len(previous[1])
+            while self.size + len(body) > CACHE_MAX_BYTES or len(self.entries) >= CACHE_MAX_ENTRIES:
+                _, (_, evicted) = self.entries.popitem(last=False)
+                self.size -= len(evicted)
+            self.entries[key] = (monotonic() + CACHE_TTL_SECONDS, bytes(body))
+            self.size += len(body)
+
+
 class Client:
     def __init__(self):
-        self.http = httpx2.Client(
-            headers={"Accept": "application/json"},
-            timeout=httpx2.Timeout(12, connect=4, pool=3),
-            limits=httpx2.Limits(max_connections=4, max_keepalive_connections=4),
-            trust_env=False,
-            follow_redirects=False,
-        )
+        self.cache = ResponseCache()
+        self.pools = {}
+        self.pool_lock = Lock()
+
+    def pool(self, http2):
+        with self.pool_lock:
+            if http2 not in self.pools:
+                self.pools[http2] = httpx2.Client(
+                    headers={"Accept": "application/json"},
+                    timeout=httpx2.Timeout(12, connect=4, pool=3),
+                    limits=httpx2.Limits(max_connections=4, max_keepalive_connections=4),
+                    http1=not http2,
+                    http2=http2,
+                    trust_env=False,
+                    follow_redirects=False,
+                )
+            return self.pools[http2]
 
     def close(self):
-        self.http.close()
+        for pool in self.pools.values():
+            pool.close()
 
-    def get(self, route, *, profile, scope, params):
+    def get(self, route, *, profile, scope, params, cacheable=False, nocache=False,
+            deny_partial_response=False):
         selector = scope_selector(scope)
-        url = f"{profile_url(profile)}/{route}"
-        deadline = time.monotonic() + 20
+        base_url, http2 = read_profile(profile)
+        url = f"{base_url}/{route}"
+        params = [*params, ("extra_filters[]", selector)]
+        if nocache:
+            params.append(("nocache", "1"))
+        if deny_partial_response:
+            params.append(("deny_partial_response", "1"))
+
+        key = (url, http2, tuple(params))
+        use_cache = cacheable and not nocache
+        hit = self.cache.get(key) if use_cache else None
+        body = self.fetch(url, params, http2) if hit is None else hit
         try:
-            with self.http.stream("GET", url, params=[*params, ("extra_filters[]", selector)]) as response:
+            result = json.loads(body)
+        except (ValueError, RecursionError) as exc:
+            raise MetricsError("VictoriaMetrics returned invalid JSON. Check the local profile and VPN.") from exc
+        if not isinstance(result, dict) or result.get("status") != "success" or "data" not in result:
+            raise MetricsError("VictoriaMetrics did not return a successful query result.")
+        partial = result.get("isPartial")
+        if partial and deny_partial_response:
+            raise MetricsError("VictoriaMetrics returned a partial result.")
+        if hit is None and use_cache and not partial:
+            self.cache.put(key, body)
+        return result
+
+    def fetch(self, url, params, http2):
+        deadline = monotonic() + 20
+        try:
+            with self.pool(http2).stream("GET", url, params=params) as response:
                 if response.status_code != 200:
                     raise MetricsError(f"VictoriaMetrics returned HTTP {response.status_code}. "
                                        "Check the query, time window and local profile.")
                 body = bytearray()
                 for chunk in response.iter_bytes(chunk_size=65536):
-                    if time.monotonic() > deadline:
+                    if monotonic() > deadline:
                         raise MetricsError("VictoriaMetrics read timed out. Narrow the request.")
                     if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
                         raise MetricsError("VictoriaMetrics response exceeds 8 MiB. Narrow the request.")
@@ -151,11 +229,4 @@ class Client:
             raise MetricsError("VictoriaMetrics timed out. Narrow the request or check VPN.") from exc
         except (httpx2.HTTPError, httpx2.InvalidURL) as exc:
             raise MetricsError("Could not read VictoriaMetrics. Check the local profile and VPN.") from exc
-
-        try:
-            result = json.loads(body)
-        except (ValueError, RecursionError) as exc:
-            raise MetricsError("VictoriaMetrics returned invalid JSON. Check the local profile and VPN.") from exc
-        if not isinstance(result, dict) or result.get("status") != "success" or "data" not in result:
-            raise MetricsError("VictoriaMetrics did not return a successful query result.")
-        return result
+        return body

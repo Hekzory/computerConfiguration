@@ -30,30 +30,37 @@ Delivery = Literal["auto", "inline", "file"]
 
 @mcp.tool(annotations=read)
 def query(query: Expression, scope: Scope, *, time: Timestamp | None = None, profile: Profile = None,
-          timeout_seconds: Timeout = 8, delivery: Delivery = "auto") -> Json:
+          timeout_seconds: Timeout = 8, delivery: Delivery = "auto", nocache: bool = False,
+          deny_partial_response: bool = False) -> Json:
     """Run instant MetricsQL. Scope uses exact values (e.g. cloud_namespace or mesh_cluster).
-    Use delivery=file for a local JSON path to filter with jq."""
+    Use delivery=file for jq. nocache bypasses MCP and VictoriaMetrics caching.
+    deny_partial_response requires a complete result."""
     params = [("query", query), ("timeout", f"{timeout_seconds}s")]
     if time is not None:
         params.append(("time", timestamp(time).isoformat()))
-    result = client.get("query", profile=profile, scope=scope, params=params)
+    result = client.get("query", profile=profile, scope=scope, params=params, cacheable=time is not None,
+                        nocache=nocache, deny_partial_response=deny_partial_response)
     return deliver(query_result(result), delivery)
 
 
 @mcp.tool(annotations=read)
 def query_range(query: Expression, scope: Scope, start: Timestamp, end: Timestamp, step_seconds: Step, *,
                 view: Literal["summary", "points"] = "summary", profile: Profile = None,
-                timeout_seconds: Timeout = 8, delivery: Delivery = "auto") -> Json:
+                timeout_seconds: Timeout = 8, delivery: Delivery = "auto", nocache: bool = False,
+                deny_partial_response: bool = False) -> Json:
     """Read a range with an exact scope. Summary returns first/last points and extrema per series.
-    Select view=points for the standard VictoriaMetrics matrix. Use delivery=file for jq."""
+    Select view=points for the standard matrix. Use delivery=file for jq. nocache bypasses
+    MCP and VictoriaMetrics caching. deny_partial_response requires a complete result."""
     params = [("query", query), ("timeout", f"{timeout_seconds}s"), *range_params(start, end, step_seconds)]
-    result = client.get("query_range", profile=profile, scope=scope, params=params)
+    result = client.get("query_range", profile=profile, scope=scope, params=params, cacheable=True,
+                        nocache=nocache, deny_partial_response=deny_partial_response)
     return deliver(query_result(result, summary=view == "summary"), delivery)
 
 
 def discover(route, scope, match, start, end, limit, profile, delivery):
     params = discovery_params(start, end, match, limit)
-    result = client.get(route, profile=profile, scope=scope, params=params)
+    result = client.get(route, profile=profile, scope=scope, params=params,
+                        cacheable=start is not None and end is not None)
     return deliver(discovery_result(result, limit), delivery)
 
 
