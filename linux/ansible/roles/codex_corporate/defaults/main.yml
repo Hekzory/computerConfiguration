@@ -9,7 +9,6 @@ codex_corporate_skill_names:
   - publish-prototype
   - sh-cluster-create
   - sh-release
-  - victoriametrics
 codex_corporate_mcp_policy:
   mcp_servers:
     jira:
@@ -52,6 +51,25 @@ codex_corporate_mcp_policy:
         unlink_issues: {approval_mode: prompt}
         upload_attachment: {approval_mode: prompt}
         whoami: {approval_mode: approve}
+    victoriametrics:
+      command: '{{ user_home }}/.local/share/victoriametrics-mcp/.venv/bin/python'
+      args:
+        - '{{ user_home }}/.local/share/victoriametrics-mcp/server.py'
+      startup_timeout_sec: 30
+      tool_timeout_sec: 35
+      default_tools_approval_mode: prompt
+      enabled_tools:
+        - query
+        - query_range
+        - labels
+        - label_values
+        - series
+      tools:
+        query: {approval_mode: approve}
+        query_range: {approval_mode: approve}
+        labels: {approval_mode: approve}
+        label_values: {approval_mode: approve}
+        series: {approval_mode: approve}
     confluence:
       command: /usr/bin/python3
       args:
