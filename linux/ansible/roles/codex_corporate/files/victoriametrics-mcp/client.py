@@ -159,6 +159,20 @@ class ResponseCache:
             self.size += len(body)
 
 
+def upstream_error(response):
+    status = response.status_code
+    advice = "Check the query, time window and local profile."
+    if status == 422:
+        try:
+            details = next(response.iter_bytes(chunk_size=4096), b"").lower()
+        except httpx2.HTTPError:
+            details = b""
+        if b"cannot select more than -search.maxsamplesperquery" in details:
+            advice = ("The query exceeded the sample scan limit (-search.maxSamplesPerQuery). "
+                      "Shorten the MetricsQL lookback or narrow the scope by caller or datacenter.")
+    return MetricsError(f"VictoriaMetrics returned HTTP {status}. {advice}")
+
+
 class Client:
     def __init__(self):
         self.cache = ResponseCache()
@@ -216,8 +230,7 @@ class Client:
         try:
             with self.pool(http2).stream("GET", url, params=params) as response:
                 if response.status_code != 200:
-                    raise MetricsError(f"VictoriaMetrics returned HTTP {response.status_code}. "
-                                       "Check the query, time window and local profile.")
+                    raise upstream_error(response)
                 body = bytearray()
                 for chunk in response.iter_bytes(chunk_size=65536):
                     if monotonic() > deadline:
