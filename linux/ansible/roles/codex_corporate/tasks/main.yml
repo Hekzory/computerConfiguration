@@ -7,7 +7,8 @@
         codex_corporate_context_source + '/docs-researcher.md',
         user_home + '/.local/share/mcp-servers/node_modules/.bin/confluence-mcp-server',
         user_home + '/.config/confluence.token']
-       + (codex_corporate_skill_names | map('regex_replace', '^', codex_corporate_skill_source + '/') | list) }}
+       + (codex_corporate_skill_names | reject('equalto', 'victoriametrics')
+          | map('regex_replace', '^', codex_corporate_skill_source + '/') | list) }}
   register: codex_corporate_prerequisites
   no_log: true
 
@@ -119,7 +120,7 @@
          codex_corporate_private_directories.results[1].stat.exists)
   changed_when: true
 
-- name: Codex corporate - install the Jira environment manager
+- name: Codex corporate - install the MCP environment manager
   community.general.pacman:
     name: uv
     state: present
@@ -183,6 +184,9 @@
     group: "{{ the_user }}"
     force: "{{ ansible_check_mode }}"
 
+- name: Codex corporate - provision VictoriaMetrics
+  ansible.builtin.import_tasks: victoriametrics.yml
+
 - name: Codex corporate - link private work skills without changing personal skills
   ansible.builtin.file:
     src: "{{ codex_corporate_skill_source }}/{{ item }}"
@@ -190,7 +194,7 @@
     state: link
     owner: "{{ the_user }}"
     group: "{{ the_user }}"
-  loop: "{{ codex_corporate_skill_names }}"
+  loop: "{{ codex_corporate_skill_names | reject('equalto', 'victoriametrics') | list }}"
 
 - name: Codex corporate - inspect installed user helpers
   ansible.builtin.stat:
