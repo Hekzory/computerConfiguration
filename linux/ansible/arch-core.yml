@@ -376,66 +376,98 @@
         regexp: '\brelatime\b'  # single quotes: keep literal \b word-boundaries (double quotes make YAML emit a backspace byte)
         replace: "noatime"
         backup: true
-    - name: Ensure file exists
+    - name: Manage kernel tuning
       become: true
-      ansible.builtin.copy:
-        content: ""
-        dest: "/etc/sysctl.d/99-sysctl.conf"
-        force: false
-        group: root
-        owner: root
-        mode: u+rw,g+r,o+r
-    - name: Configure sysctl for better performance
-      become: true
-      failed_when: false # some of them might not be applied dynamically or at all in some systems
-      ansible.posix.sysctl:
-        name: "{{ item.key }}"
-        value: "{{ item.value }}"
-        sysctl_set: true
-        sysctl_file: "/etc/sysctl.d/99-sysctl.conf"
-        state: present
-        reload: false
-      when: not ((item.skip_wsl | default(false)) and (is_wsl | bool))
-      loop:
-        - {key: "net.core.somaxconn", value: "8192"}
-        - {key: "net.ipv4.tcp_fastopen", value: "3"}
-        # desktops: off, frees a PMU counter; headless: on, feeds the hardlockup detector
-        - {key: "kernel.nmi_watchdog", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # Lockup self-reboot (headless): a CPU stuck >26s in kernel space panics the box and
-        # kernel.panic reboots it 10s later, so a wedged server is back in ~2min instead of
-        # hanging deaf until someone notices (o-srv 2026-07-30: one dead core, 4h down).
-        # Desktops keep the defaults (0 = log and keep hanging): a human sees the trace
-        # on screen and presses reset themselves.
-        # WSL has no display manager, so it counts as headless; it keeps the kernel's own
-        # lockup settings instead.
-        - {key: "kernel.softlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        - {key: "kernel.hardlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # Same for an oops: on a headless box it panics, and kernel.panic reboots it,
-        # instead of leaving a half-dead kernel running (a killed kworker, locks held).
-        # Desktops keep 0: they have panic=0, so a panic there would freeze the
-        # whole session where an oops usually leaves it usable.
-        - {key: "kernel.panic_on_oops", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
-        # seconds from panic to reboot; WSL: -1 = reboot at once, same as WSL's own
-        # panic=-1 boot flag and CONFIG_PANIC_TIMEOUT=-1
-        - {key: "kernel.panic", value: "{{ '-1' if (is_wsl | bool) else ('10' if (is_headless | bool) else '0') }}"}
-        - {key: "kernel.split_lock_mitigate", value: "0"} # Let split-lock programs run instead of killing them
-        - {key: "net.core.default_qdisc", value: "fq"}
-        - {key: "net.ipv4.tcp_congestion_control", value: "bbr"}
-        - {key: "net.ipv4.tcp_max_syn_backlog", value: "8192"}
-        - {key: "net.ipv4.tcp_mtu_probing", value: "1"}
-        - {key: "net.ipv4.tcp_slow_start_after_idle", value: "0"}
-        - {key: "net.ipv4.tcp_ecn", value: "1"} # ECN for better congestion control with bbr
-        - {key: "net.ipv4.tcp_tw_reuse", value: "1"} # Reuse TIME_WAIT sockets (safe for client)
-        # Allow larger per-socket buffers
-        - {key: "net.core.rmem_max", value: "67108864"}        # 64 MiB
-        - {key: "net.core.wmem_max", value: "67108864"}        # 64 MiB
-        - {key: "net.core.rmem_default", value: "1048576"}     # 1 MiB
-        - {key: "net.core.wmem_default", value: "1048576"}     # 1 MiB
-        - {key: "net.ipv4.udp_rmem_min", value: "16384"}
-        - {key: "net.ipv4.udp_wmem_min", value: "16384"}
-      loop_control:
-        label: "{{ item.key }}"
-      notify: sysctl_changed
+      vars:
+        sysctl_config_path: /etc/sysctl.d/99-sysctl.conf
+        sysctl_settings:
+          - {key: "net.core.somaxconn", value: "8192"}
+          - {key: "net.ipv4.tcp_fastopen", value: "3"}
+          # desktops: off, frees a PMU counter; headless: on, feeds the hardlockup detector
+          - {key: "kernel.nmi_watchdog", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # Lockup self-reboot (headless): a CPU stuck >26s in kernel space panics the box and
+          # kernel.panic reboots it 10s later, so a wedged server is back in ~2min instead of
+          # hanging deaf until someone notices (o-srv 2026-07-30: one dead core, 4h down).
+          # Desktops keep the defaults (0 = log and keep hanging): a human sees the trace
+          # on screen and presses reset themselves.
+          # WSL has no display manager, so it counts as headless; it keeps the kernel's own
+          # lockup settings instead.
+          - {key: "kernel.softlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          - {key: "kernel.hardlockup_panic", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # Same for an oops: on a headless box it panics, and kernel.panic reboots it,
+          # instead of leaving a half-dead kernel running (a killed kworker, locks held).
+          # Desktops keep 0: they have panic=0, so a panic there would freeze the
+          # whole session where an oops usually leaves it usable.
+          - {key: "kernel.panic_on_oops", value: "{{ '1' if (is_headless | bool) else '0' }}", skip_wsl: true}
+          # seconds from panic to reboot; WSL: -1 = reboot at once, same as WSL's own
+          # panic=-1 boot flag and CONFIG_PANIC_TIMEOUT=-1
+          - {key: "kernel.panic", value: "{{ '-1' if (is_wsl | bool) else ('10' if (is_headless | bool) else '0') }}"}
+          - {key: "kernel.split_lock_mitigate", value: "0"} # Let split-lock programs run instead of killing them
+          - {key: "net.core.default_qdisc", value: "fq"}
+          - {key: "net.ipv4.tcp_congestion_control", value: "bbr"}
+          - {key: "net.ipv4.tcp_max_syn_backlog", value: "8192"}
+          - {key: "net.ipv4.tcp_mtu_probing", value: "1"}
+          - {key: "net.ipv4.tcp_slow_start_after_idle", value: "0"}
+          - {key: "net.ipv4.tcp_ecn", value: "1"} # ECN for better congestion control with bbr
+          - {key: "net.ipv4.tcp_tw_reuse", value: "1"} # Reuse TIME_WAIT sockets (safe for client)
+          # Allow larger per-socket buffers
+          - {key: "net.core.rmem_max", value: "67108864"}        # 64 MiB
+          - {key: "net.core.wmem_max", value: "67108864"}        # 64 MiB
+          - {key: "net.core.rmem_default", value: "1048576"}     # 1 MiB
+          - {key: "net.core.wmem_default", value: "1048576"}     # 1 MiB
+          - {key: "net.ipv4.udp_rmem_min", value: "16384"}
+          - {key: "net.ipv4.udp_wmem_min", value: "16384"}
+        # Keep every file assignment. A write can deduplicate the file before
+        # a later key is applied, so only skip keys with one matching entry.
+        sysctl_live_values: >-
+          {{ dict(sysctl_live.stdout_lines | default([]) | select('search', '=')
+                  | map('split', '=', 1) | map('map', 'trim') | map('list')) }}
+        sysctl_file_entries: >-
+          {{ (sysctl_file.content | default('') | b64decode | regex_findall('[^\r\n]+'))
+             | map('trim') | reject('match', '^[#;]') | select('search', '=')
+             | map('split', '=', 1) | map('map', 'trim') | map('list') }}
+      block:
+        - name: Ensure the sysctl configuration file exists
+          ansible.builtin.copy:
+            content: ""
+            dest: "{{ sysctl_config_path }}"
+            force: false
+            group: root
+            owner: root
+            mode: u+rw,g+r,o+r
+
+        - name: Read managed live sysctl values together
+          ansible.builtin.command:
+            argv: "{{ ['sysctl', '-e'] + (sysctl_settings | map(attribute='key') | list) }}"
+          register: sysctl_live
+          check_mode: false
+          changed_when: false
+          failed_when: false
+
+        - name: Read persistent sysctl values once
+          ansible.builtin.slurp:
+            src: "{{ sysctl_config_path }}"
+          register: sysctl_file
+          failed_when: false  # The planned file may be absent in check mode.
+
+        - name: Configure sysctl for better performance
+          failed_when: false # some of them might not be applied dynamically or at all in some systems
+          ansible.posix.sysctl:
+            name: "{{ item.key }}"
+            value: "{{ item.value }}"
+            sysctl_set: true
+            sysctl_file: "{{ sysctl_config_path }}"
+            state: present
+            reload: false
+          when:
+            - not ((item.skip_wsl | default(false)) and (is_wsl | bool))
+            - >-
+              sysctl_live_values.get(item.key) != item.value
+              or (sysctl_file_entries | selectattr('0', 'equalto', item.key) | map(attribute='1') | list) != [item.value]
+          loop: "{{ sysctl_settings }}"
+          loop_control:
+            label: "{{ item.key }}"
+          notify: sysctl_changed
 
     - name: Disable unnecessary services
       become: true
