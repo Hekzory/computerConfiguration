@@ -1,0 +1,213 @@
+# Native RTK views. The user and project filters.toml files can override these defaults.
+schema_version = 1
+
+[filters.rg-files]
+match_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-files.view]
+allowlist_key = "rg --files <directory>"
+
+[filters.rg-files.view.operation]
+kind = "directory-prefix"
+argument = 2
+
+[filters.gh-run-log]
+match_command = '^gh run view [1-9][0-9]* --log$'
+
+[filters.gh-run-log.view]
+allowlist_key = "gh run view <number> --log"
+
+[filters.gh-run-log.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>[^\t]+\t[^\t]+\t)'
+
+[filters.gh-run-failure-log]
+match_command = '^gh run view [1-9][0-9]* --log-failed$'
+
+[filters.gh-run-failure-log.view]
+allowlist_key = "gh run view <number> --log-failed"
+
+[filters.gh-run-failure-log.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>[^\t]+\t[^\t]+\t)'
+
+[filters.git-index-files]
+match_command = '^git ls-files$'
+
+[filters.git-index-files.view]
+allowlist_key = "git ls-files"
+
+[filters.git-index-files.view.operation]
+kind = "group-paths"
+
+[filters.git-untracked-files]
+match_command = '^git ls-files --others --exclude-standard$'
+
+[filters.git-untracked-files.view]
+allowlist_key = "git ls-files --others --exclude-standard"
+
+[filters.git-untracked-files.view.operation]
+kind = "group-paths"
+
+[filters.git-tree-files]
+match_command = '^git ls-tree -r --name-only HEAD$'
+
+[filters.git-tree-files.view]
+allowlist_key = "git ls-tree -r --name-only HEAD"
+
+[filters.git-tree-files.view.operation]
+kind = "group-paths"
+
+[filters.git-changed-files]
+match_command = '^git diff --name-only$'
+
+[filters.git-changed-files.view]
+allowlist_key = "git diff --name-only"
+
+[filters.git-changed-files.view.operation]
+kind = "group-paths"
+
+[filters.git-staged-files]
+match_command = '^git diff --cached --name-only$'
+
+[filters.git-staged-files.view]
+allowlist_key = "git diff --cached --name-only"
+
+[filters.git-staged-files.view.operation]
+kind = "group-paths"
+
+[filters.git-shown-files]
+match_command = '^git show --format= --name-only HEAD$'
+
+[filters.git-shown-files.view]
+allowlist_key = "git show --format= --name-only HEAD"
+
+[filters.git-shown-files.view.operation]
+kind = "group-paths"
+
+[filters.gh-pr-checks]
+match_command = '^gh pr checks [1-9][0-9]*$'
+
+[filters.gh-pr-checks.view]
+allowlist_key = "gh pr checks <number>"
+
+[filters.gh-pr-checks.view.operation]
+kind = "group-url-column"
+column = 4
+row_pattern = '^[^\t]+\t(?:pass|fail|pending|skipping|skipped|cancel|cancelled|neutral)\t[^\t]*\t[^\t]*(?:\t[^\t]*)?$'
+
+[filters.git-status]
+match_command = '^git status$'
+
+[filters.git-status.view]
+allowlist_key = "git status"
+min_savings_percent = 0
+
+[filters.git-status.view.operation]
+kind = "strip-exact-lines"
+lines = [
+  "  (use \"git add <file>...\" to include in what will be committed)",
+  "  (use \"git add <file>...\" to update what will be committed)",
+  "  (use \"git restore <file>...\" to discard changes in working directory)",
+  "  (use \"git restore --staged <file>...\" to unstage)",
+]
+
+[filters.rg-match-files]
+match_command = '^rg -l [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-files.view]
+allowlist_key = "rg -l <word> <directory>"
+
+[filters.rg-match-files.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.rg-match-lines]
+match_command = '^rg -n [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-lines.view]
+allowlist_key = "rg -n <word> <directory>"
+
+[filters.rg-match-lines.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.grep-match-lines]
+match_command = '^grep -Rn [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.grep-match-lines.view]
+allowlist_key = "grep -Rn <word> <directory>"
+
+[filters.grep-match-lines.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.find-files]
+match_command = '^find [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]* -type f$'
+
+[filters.find-files.view]
+allowlist_key = "find <directory> -type f"
+
+[filters.find-files.view.operation]
+kind = "directory-prefix"
+argument = 1
+
+[filters.gh-api-json]
+match_command = '^gh api [A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*$'
+exclude_command = '(?i)^(?:gh|glab) api graphql(?: |$)'
+
+[filters.gh-api-json.view]
+allowlist_key = "gh api <endpoint>"
+
+[filters.gh-api-json.view.operation]
+kind = "compact-json"
+
+[filters.gh-api-paginated-json]
+match_command = '^gh api [A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)* --paginate --slurp$'
+exclude_command = '(?i)^(?:gh|glab) api graphql(?: |$)'
+
+[filters.gh-api-paginated-json.view]
+allowlist_key = "gh api <endpoint> --paginate --slurp"
+
+[filters.gh-api-paginated-json.view.operation]
+kind = "compact-json"
+
+[filters.glab-api-json]
+match_command = '^glab api [A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*$'
+exclude_command = '(?i)^(?:gh|glab) api graphql(?: |$)'
+
+[filters.glab-api-json.view]
+allowlist_key = "glab api <endpoint>"
+
+[filters.glab-api-json.view.operation]
+kind = "compact-json"
+
+[filters.go-test]
+match_command = '^go test$'
+
+[filters.go-test.view]
+allowlist_key = "go test"
+
+[filters.go-test.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+/)[A-Za-z0-9._~+-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])$'
+
+[filters.go-test-packages]
+match_command = '^go test \./\.\.\.$'
+
+[filters.go-test-packages.view]
+allowlist_key = "go test ./..."
+
+[filters.go-test-packages.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+/)[A-Za-z0-9._~+-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])$'
+
+[filters.journal-tail]
+match_command = '^journalctl --no-pager -n [1-9][0-9]*$'
+
+[filters.journal-tail.view]
+allowlist_key = "journalctl --no-pager -n <number>"
+
+[filters.journal-tail.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) [A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: )'

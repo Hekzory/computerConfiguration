@@ -54,8 +54,8 @@ codex_otel_token_paths:
   - "{{ user_home }}/.codex/otel-token"
   - "{{ user_home }}/.claude/otel-token"
 
-# Pin the OSS edition so the reviewed command filters are reproducible.
-codex_rtk_version: "1.3.0"
+# Pin the native OSS build and its CI-produced archives.
+codex_rtk_release: codex-rtk-v1.3.0-2
 codex_rtk_checksums:
-  x86_64: e24a74d05cc66fe7e4eaa31421198314bbb68ad434570141808c58ee2bf4035a
-  aarch64: 432098dc93120f5645c6e69c7b2b5bbd50f754fd0139fcac4faa35dcdd71b68e
+  x86_64: 56d1d57a529a3928cdbfc8f50143b087cd82c5e89a44c55135b9bb674e9169a8
+  aarch64: b2918abf5557d136f9c925368e057160239ae2874d29ae4bfb61a17f4c6af0c5

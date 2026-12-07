@@ -1,0 +1,55 @@
+name: Codex RTK binaries
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'linux/ansible/roles/codex/files/rtk-native/**'
+      - 'linux/ansible/roles/codex/files/rtk-allowlist.json'
+      - '.github/workflows/codex-rtk.yml'
+  pull_request:
+    paths:
+      - 'linux/ansible/roles/codex/files/rtk-native/**'
+      - 'linux/ansible/roles/codex/files/rtk-allowlist.json'
+      - '.github/workflows/codex-rtk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: RTK OSS (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      RTK_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          source linux/ansible/roles/codex/files/rtk-native/source.env
+          rustup toolchain install "$RTK_RUST_VERSION" --profile minimal --target "$RTK_TARGET"
+      - name: Build and verify the patched OSS binary
+        env:
+          RTK_TEST_SYSTEM_FILTERS: '1'
+        run: |
+          sudo install -Dm644 linux/ansible/roles/codex/files/rtk-native/filters.toml /etc/rtk/filters.toml
+          bash linux/ansible/roles/codex/files/rtk-native/build.sh "$RTK_TARGET" "$RUNNER_TEMP/rtk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rtk-oss-${{ matrix.target }}
+          path: ${{ runner.temp }}/rtk/rtk-oss-${{ matrix.target }}.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
