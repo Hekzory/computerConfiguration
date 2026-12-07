@@ -1,5 +1,6 @@
 """Regression tests for the shipped RTK gate and persistent configuration."""
 from contextlib import closing
+from hashlib import sha256
 import importlib.util
 import json
 import os
@@ -230,6 +231,57 @@ class Configuration(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
+
+    def test_installs_bundled_filters_and_trusts_only_their_digest(self):
+        defaults = FILES / "rtk-native/filters.toml"
+        legacy = FILES / "rtk-filters.toml"
+        for existing in (False, True):
+            root = self.home / ("legacy" if existing else "fresh")
+            config, data = root / "config", root / "data"
+            env = {"XDG_CONFIG_HOME": str(config), "XDG_DATA_HOME": str(data)}
+            with self.subTest(legacy=existing), patch.dict(os.environ, env):
+                path = config / "rtk/filters.toml"
+                store = data / "rtk/trusted_filters.json"
+                trusted = {}
+                if existing:
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(legacy.read_bytes())
+                    store.parent.mkdir(parents=True)
+                    trusted["/other.toml"] = {"sha256": "a" * 64, "trusted_at": "2026-01-01T00:00:00Z"}
+                    store.write_text(json.dumps({"version": 1, "trusted": trusted}))
+
+                self.assertTrue(configure.configure_filters(self.home, defaults, legacy))
+                self.assertEqual(path.read_bytes(), defaults.read_bytes())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                original = store.read_bytes()
+                trust = json.loads(original)
+                installed = trust["trusted"].pop(str(path.resolve()))
+                self.assertEqual(installed["sha256"], sha256(path.read_bytes()).hexdigest())
+                self.assertEqual(trust["trusted"], trusted)
+                self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                self.assertEqual(store.read_bytes(), original)
+
+                store.write_text(json.dumps(trust))
+                untrusted = store.read_bytes()
+                self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                self.assertEqual(store.read_bytes(), untrusted)
+
+    def test_preserves_local_filter_files_and_leaves_them_untrusted(self):
+        defaults = FILES / "rtk-native/filters.toml"
+        legacy = FILES / "rtk-filters.toml"
+        path = self.home / ".config/rtk/filters.toml"
+        path.parent.mkdir(parents=True)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}):
+            for content in (b"", legacy.read_bytes() + b"# local choice\n", b"[filters.local]\n"):
+                with self.subTest(content=content):
+                    path.write_bytes(content)
+                    self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                    self.assertEqual(path.read_bytes(), content)
+            path.unlink()
+            path.symlink_to(legacy)
+            self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+            self.assertTrue(path.is_symlink())
+        self.assertFalse((self.home / ".local/share/rtk/trusted_filters.json").exists())
 
     def test_allowlist_is_seeded_and_legacy_default_is_upgraded(self):
         path = self.home / "rtk-allowlist.json"

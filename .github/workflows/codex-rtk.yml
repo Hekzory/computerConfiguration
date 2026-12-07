@@ -7,11 +7,19 @@ on:
     paths:
       - 'linux/ansible/roles/codex/files/rtk-native/**'
       - 'linux/ansible/roles/codex/files/rtk-allowlist.json'
+      - 'linux/ansible/roles/codex/files/rtk-filters.toml'
+      - 'linux/ansible/roles/codex/files/configure-rtk.py'
+      - 'linux/ansible/roles/codex/files/config_edit.py'
+      - 'linux/ansible/roles/codex/tasks/rtk.yml'
       - '.github/workflows/codex-rtk.yml'
   pull_request:
     paths:
       - 'linux/ansible/roles/codex/files/rtk-native/**'
       - 'linux/ansible/roles/codex/files/rtk-allowlist.json'
+      - 'linux/ansible/roles/codex/files/rtk-filters.toml'
+      - 'linux/ansible/roles/codex/files/configure-rtk.py'
+      - 'linux/ansible/roles/codex/files/config_edit.py'
+      - 'linux/ansible/roles/codex/tasks/rtk.yml'
       - '.github/workflows/codex-rtk.yml'
   workflow_dispatch:
 
@@ -43,9 +51,11 @@ jobs:
           rustup toolchain install "$RTK_RUST_VERSION" --profile minimal --target "$RTK_TARGET"
       - name: Build and verify the patched OSS binary
         env:
-          RTK_TEST_SYSTEM_FILTERS: '1'
+          RTK_TEST_USER_INSTALL: '1'
         run: |
-          sudo install -Dm644 linux/ansible/roles/codex/files/rtk-native/filters.toml /etc/rtk/filters.toml
+          python3 -m venv "$RUNNER_TEMP/rtk-python"
+          "$RUNNER_TEMP/rtk-python/bin/python" -m pip install 'tomlkit>=0.13,<1'
+          export PATH="$RUNNER_TEMP/rtk-python/bin:$PATH"
           bash linux/ansible/roles/codex/files/rtk-native/build.sh "$RTK_TARGET" "$RUNNER_TEMP/rtk"
       - uses: actions/upload-artifact@v7
         with:
