@@ -1,5 +1,6 @@
 """Check the real RTK binary, with fixture tool executables and a scratch history."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,9 +8,23 @@ import signal
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 FILES = Path(__file__).resolve().parents[1]
 RTK = Path(sys.argv[1]).resolve()
+
+
+def install_user_filters(config, env):
+    sys.path.insert(0, str(FILES))
+    spec = importlib.util.spec_from_file_location("configure_rtk", FILES / "configure-rtk.py")
+    configure = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(configure)
+    legacy = FILES / "rtk-filters.toml"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(legacy.read_bytes())
+    with patch.dict(os.environ, env, clear=True):
+        assert configure.configure_filters(Path(env["HOME"]), Path(__file__).with_name("filters.toml"), legacy)
+
 
 # Each symbolic entry gets one concrete argv. Literal entries use their own argv.
 EXAMPLES = {
@@ -120,8 +135,11 @@ def main():
             stderr.write_bytes(warning)
             return run("view", "--", tools / argv[0], *argv[1:], RTK_TEST_STATUS=status, **extra)
 
-        if os.environ.get("RTK_TEST_SYSTEM_FILTERS") != "1":
-            config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
+        config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
+        user_install = os.environ.get("RTK_TEST_USER_INSTALL") == "1"
+        if user_install:
+            install_user_filters(config, env)
+        elif os.environ.get("RTK_TEST_SYSTEM_FILTERS") != "1":
             config.parent.mkdir(parents=True)
             config.write_bytes(Path(__file__).with_name("filters.toml").read_bytes())
             assert run("trust", "--yes").returncode == 0
@@ -160,6 +178,13 @@ def main():
         assert (view.returncode, view.stdout, view.stderr) == (0, oversized, b"y" * 100_000)
         no_toml = invoke(["git", "status"], GIT_STATUS, RTK_NO_TOML="1")
         assert (no_toml.returncode, no_toml.stdout) == (0, GIT_STATUS)
+        if user_install:
+            # A user edit invalidates trust. CI supplies no system fallback.
+            bundled = config.read_bytes()
+            config.write_bytes(bundled + b"\n# local edit\n")
+            edited = invoke(["git", "status"], GIT_STATUS)
+            assert (edited.returncode, edited.stdout) == (0, GIT_STATUS)
+            config.write_bytes(bundled)
 
         # The same binary can pick a new rule and new parameters from normal
         # project-local TOML. An edited file needs fresh trust.
