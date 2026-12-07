@@ -8,25 +8,18 @@ import shlex
 import subprocess
 import sys
 
-sys.dont_write_bytecode = True
-try:
-    from rtk_views import select_view
-except ImportError:
-    sys.exit(0)
-
-
 ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
 SIMPLE_COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: [A-Za-z0-9_./:=,+%@-]+)*")
 
 
-def view_command(command):
-    program = command.split(" ", 1)[0]
-    runner = shlex.quote(str(Path(__file__).with_name("rtk_views.py")))
-    # Resolve the executable in the execution shell, including Bash's hash table.
-    # Functions and aliases retain the original shell invocation.
+def view_command(binary, command, program):
+    binary = shlex.quote(binary)
+    args = command[len(program):]
+    # Resolve executables in Bash, including its hash table. Functions and
+    # aliases still run through the original shell invocation.
     return (
         f'if [[ "$(builtin type -t -- {program})" == file ]]; then '
-        f'/usr/bin/python3 -B {runner} "$(builtin type -p -- {program})" {command}; '
+        f'{binary} view -- "$(builtin type -p -- {program})"{args}; '
         f'else {command}; fi'
     )
 
@@ -49,6 +42,9 @@ def main():
         return
 
     binary = sys.argv[1]
+    if not os.access(binary, os.X_OK):
+        return
+    program, *args = command.split()
     custom = next((entry for entry in approved
                    if isinstance(entry, dict) and entry.get("command") == command), None)
     if custom is not None:
@@ -56,21 +52,26 @@ def main():
         if not isinstance(executable, str):
             return
         target = Path(executable)
-        program, *args = command.split()
         if (not target.is_absolute() or target.name != program or not target.is_file()
-                or not os.access(target, os.X_OK) or not os.access(binary, os.X_OK)):
+                or not os.access(target, os.X_OK)):
             return
-        # The absolute tool path selects RTK's TOML filter dispatcher, even if it
-        # has a built-in handler for this tool. RTK enforces filter trust itself.
+        # The absolute tool path selects RTK's TOML dispatcher and trust rules.
         updated = shlex.join([binary, executable, *args])
     else:
+        if not any(isinstance(entry, str) and entry.split(" ", 1)[0] == program for entry in approved):
+            return
         cwd = tool_input.get("workdir", event.get("cwd"))
-        view = select_view(command, cwd)
-        if view and (view[0] in approved or command in approved):
-            if not Path(__file__).with_name("rtk_views.py").is_file() or not os.access(binary, os.X_OK):
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            return
+        result = subprocess.run(
+            [binary, "hook", "view-key", "--", program, *args], cwd=cwd,
+            capture_output=True, text=True, timeout=1,
+        )
+        if result.returncode == 0:
+            if result.stdout.rstrip("\n") not in approved and command not in approved:
                 return
-            updated = view_command(command)
-        elif command in approved:
+            updated = view_command(binary, command, program)
+        elif result.returncode == 1 and command in approved:
             updated = stock_command(binary, command)
             if updated is None:
                 return

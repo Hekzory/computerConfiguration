@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - master
-      - codex/rtk-native-views
     paths:
       - 'linux/ansible/roles/codex/files/rtk-native/**'
       - 'linux/ansible/roles/codex/files/rtk-allowlist.json'
