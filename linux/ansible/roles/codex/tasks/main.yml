@@ -1,7 +1,10 @@
 # System defaults and managed hooks, alongside Claude rather than replacing it.
-- name: Codex - install the lossless TOML editor dependency
+- name: Codex - install the TOML editor and commit check dependencies
   ansible.builtin.package:
-    name: python-tomlkit
+    name:
+      - python-tomlkit
+      - gitleaks
+      - uv
     state: present
 
 - name: Codex - tcodex command and fish completion directories
@@ -122,6 +125,24 @@
     group: root
     mode: '0644'
     validate: /usr/bin/bash -n %s
+
+- name: Codex - install Git pre-commit checks
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/codex/hooks/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - git-commit-checks.py
+    - git-commit-checks.gitconfig
+
+- name: Codex - register Git pre-commit checks alongside repository hooks
+  community.general.git_config:
+    scope: system
+    name: include.path
+    value: /etc/codex/hooks/git-commit-checks.gitconfig
+    add_mode: add
 
 - name: Codex - install the existing SSH-to-fish guard
   ansible.builtin.copy:

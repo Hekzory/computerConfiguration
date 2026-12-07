@@ -45,6 +45,7 @@ GIT_PAGER = "cat"
 SYSTEMD_PAGER = "cat"
 MANPAGER = "col -bx"
 GIT_TERMINAL_PROMPT = "0"
+CODEX_COMMIT_CHECKS = "1"
 
 [tui]
 status_line = ["model-with-reasoning", "context-used", "context-window-size", "current-dir", "weekly-limit", "git-branch"]
