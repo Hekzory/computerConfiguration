@@ -166,39 +166,50 @@ denial, so these checks must not be mistaken for a sandbox.
 
 On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
 release in `~/.local/bin/rtk` and registers a user hook. If the CLI is present,
-the role trusts that hook through Codex's app server. `rtk gain` recognizes the hook. The initial allowlist enables four
-compact views.
+the role trusts that hook through Codex's app server. The default allowlist
+enables these views of standalone Bash commands.
 
-- `git status`
-- `git ls-tree -r --name-only HEAD`
-- `gh pr checks <number>` for a positive numeric PR number
-- `rg --files <directory>` for one existing directory with a simple path
+| Commands | Output change |
+| --- | --- |
+| `rg --files <directory>`, `rg -l/-n <word> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` | Prints the shared directory prefix once. One existing directory and one unquoted word, where applicable. |
+| `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
+| `git ls-tree -r --name-only HEAD`, `git ls-files` and its untracked view, `git diff --name-only` and its staged view, `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. |
+| `gh pr checks <number>` | Abbreviates a shared URL prefix. Every check remains in the output. |
+| `git status` | Omits four exact English staging and restore hints. |
+| `gh api <endpoint>`, optionally with `--paginate --slurp`, and `glab api <endpoint>` | Compacts a single validated JSON object or array while keeping its original JSON tokens. These shapes use the default GET method. |
+| `go test`, `go test ./...` | Groups recognized package results by shared import path. |
+| `journalctl --no-pager -n <number>` | Groups consecutive lines with the same timestamp, host and source prefix. |
 
-Commands with extra flags, pipelines or shell chaining run normally.
-Prefix a call with `RTK_DISABLED=1` to request the original output.
-Use the full Git status and GitHub check views when their extra diagnostic
-detail matters.
+Numbers in these shapes are positive decimal integers. See
+[`files/rtk-allowlist.json`](files/rtk-allowlist.json) for the exact rules.
+Recognized views buffer up to 2 MiB of stdout and forward stderr as it arrives.
+They replay original stdout on nonzero exit, diagnostics, unexpected output or
+a larger stream. Short outputs with little to gain keep their original layout.
+Use `RTK_DISABLED=1` for native output, including when you need full URLs or
+unmodified filenames for downstream processing. Pipelines, shell chaining and
+interactive commands run directly.
 
 The role seeds `~/.codex/hooks/rtk-allowlist.json` and
-`~/.config/rtk/filters.toml` on first installation. Local edits to these two
-files survive reruns. To use a custom filter, add a TOML rule with an exact
-`match_command`. The seeded file has a commented example. Review the rule
-and enable it with `rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
-runs inline tests for trusted project-local `.rtk/filters.toml` files. Replace the corresponding
-allowlist string with an object containing the exact command and executable.
+`~/.config/rtk/filters.toml`. An installation with the previous four default
+rules receives the expanded list. Edited allowlists and TOML files survive
+reruns. To use a custom TOML filter, add a rule with an exact `match_command`
+and review it with `rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
+runs inline tests for trusted project-local `.rtk/filters.toml` files. An
+allowlist object has priority over the shipped view for that exact command.
 
 ```json
 {"command": "git status", "executable": "/usr/bin/git"}
 ```
 
-The absolute tool path selects RTK's TOML filter dispatcher. An untrusted
-custom filter leaves output raw. Re-run `rtk trust` after editing a filter.
+The absolute tool path selects RTK's TOML filter dispatcher. Re-run
+`rtk trust` after editing a filter.
 
-`rtk gain` and `rtk gain --history` use one history for shell and Codex
-runs. The role adds `~/.local/share/rtk/history` to the Codex sandbox write
-roots, imports the default SQLite history on the first run, and preserves a
-separately configured database path. Start a new Codex session for the
-updated write roots.
+`rtk gain` recognizes the hook and `rtk gain --history` includes commands
+filtered by RTK itself. The shipped views run beside RTK, so their savings
+are outside those totals. The role adds `~/.local/share/rtk/history` to the
+Codex sandbox write roots, imports the default SQLite history on the first
+run, and preserves a separately configured database path. Start a new Codex
+session for the updated write roots.
 
 ## Desktop browser connection
 
