@@ -1,0 +1,92 @@
+- name: Codex - download the pinned RTK OSS release
+  ansible.builtin.get_url:
+    url: >-
+      https://github.com/rtk-ai/rtk/releases/download/v{{ codex_rtk_version }}/rtk-oss-{{ ansible_facts['architecture'] }}-unknown-linux-musl.tar.gz
+    dest: "/var/cache/codex-rtk-{{ codex_rtk_version }}-{{ ansible_facts['architecture'] }}.tar.gz"
+    checksum: "sha256:{{ codex_rtk_checksums[ansible_facts['architecture']] }}"
+    owner: root
+    group: root
+    mode: '0644'
+  register: codex_rtk_archive
+
+- name: Codex - install RTK in the user command directory
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.unarchive:
+    src: "{{ codex_rtk_archive.dest }}"
+    dest: "{{ user_home }}/.local/bin"
+    remote_src: true
+    include:
+      - rtk
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0755'
+  when: not ansible_check_mode
+
+- name: Codex - create the RTK hook and configuration directories
+  ansible.builtin.file:
+    path: "{{ user_home }}/{{ item }}"
+    state: directory
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0700'
+  loop:
+    - .codex/hooks
+    - .codex/hooks/gate
+    - .config/rtk
+
+- name: Codex - install the RTK command gate
+  ansible.builtin.copy:
+    src: pretool-rtk.py
+    dest: "{{ user_home }}/.codex/hooks/pretool-rtk.py"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+    validate: >-
+      /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
+- name: Codex - install the RTK-compatible hook entry point
+  ansible.builtin.copy:
+    src: rtk-gate.sh
+    dest: "{{ user_home }}/.codex/hooks/gate/rtk"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0750'
+    validate: /usr/bin/bash -n %s
+
+- name: Codex - seed editable RTK rules
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ user_home }}/{{ item.dest }}"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+    force: false
+  loop:
+    - { src: rtk-allowlist.json, dest: .codex/hooks/rtk-allowlist.json }
+    - { src: rtk-filters.toml, dest: .config/rtk/filters.toml }
+
+- name: Codex - install the RTK configuration editor
+  ansible.builtin.copy:
+    src: configure-rtk.py
+    dest: /etc/codex/configure-rtk.py
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
+- name: Codex - register the gated RTK hook and configure its history
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - /etc/codex/configure-rtk.py
+      - "{{ user_home }}"
+  environment:
+    HOME: "{{ user_home }}"
+    CODEX_HOME: "{{ user_home }}/.codex"
+  register: codex_rtk_result
+  changed_when: codex_rtk_result.stdout == 'updated'
+  when: not ansible_check_mode

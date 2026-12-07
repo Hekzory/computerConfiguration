@@ -53,3 +53,9 @@ codex_otel_machine: "{{ ansible_facts['hostname'] ~ ('-wsl' if (is_wsl | default
 codex_otel_token_paths:
   - "{{ user_home }}/.codex/otel-token"
   - "{{ user_home }}/.claude/otel-token"
+
+# Pin the OSS edition so the reviewed command filters are reproducible.
+codex_rtk_version: "1.3.0"
+codex_rtk_checksums:
+  x86_64: e24a74d05cc66fe7e4eaa31421198314bbb68ad434570141808c58ee2bf4035a
+  aarch64: 432098dc93120f5645c6e69c7b2b5bbd50f754fd0139fcac4faa35dcdd71b68e

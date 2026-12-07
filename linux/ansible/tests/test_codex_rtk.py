@@ -1,0 +1,237 @@
+"""Regression tests for the shipped RTK gate and persistent configuration."""
+from contextlib import closing
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+FILES = Path(__file__).resolve().parents[1] / "roles/codex/files"
+sys.path.insert(0, str(FILES))
+spec = importlib.util.spec_from_file_location("configure_rtk", FILES / "configure-rtk.py")
+configure = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(configure)
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.script = self.root / "pretool-rtk.py"
+        self.script.write_bytes((FILES / self.script.name).read_bytes())
+        self.policy = self.root / "rtk-allowlist.json"
+        self.policy.write_bytes((FILES / self.policy.name).read_bytes())
+        self.binary = self.root / "rtk"
+        self.binary.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "assert sys.argv[1:5] == ['hook', 'check', '--agent', 'codex']\n"
+            "assert sys.argv[5] == '--'\n"
+            "print(os.environ.get('FIXTURE_REWRITE', 'rtk ' + sys.argv[6]))\n"
+        )
+        self.binary.chmod(0o700)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        (self.project / "src").mkdir()
+        (self.project / "file").touch()
+
+    def invoke(self, command, *, tool="Bash", replacement=None):
+        data = {
+            "cwd": str(self.project),
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {"command": command, "description": "Fixture"},
+        }
+        env = os.environ.copy()
+        if replacement is not None:
+            env["FIXTURE_REWRITE"] = replacement
+        result = subprocess.run(
+            [sys.executable, self.script, self.binary], cwd=self.root, env=env,
+            input=json.dumps(data), text=True, capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(result.stderr, "")
+        if not result.stdout:
+            return None
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"], "PreToolUse")
+        self.assertEqual(output["permissionDecision"], "allow")
+        self.assertEqual(output["updatedInput"]["description"], "Fixture")
+        return shlex.split(output["updatedInput"]["command"])
+
+    def test_default_shapes(self):
+        for command in ("git status", "git ls-tree -r --name-only HEAD", "gh pr checks 123",
+                        "rg --files src", "rg --files ."):
+            with self.subTest(command=command):
+                self.assertEqual(self.invoke(command), [str(self.binary), *command.split()])
+
+    def test_unapproved_or_unsafe_rewrites_leave_the_command_alone(self):
+        for command in ("git push", "git status --porcelain", "git ls-tree -r --name-only main",
+                        "gh pr checks 0", "gh pr checks 123 --json name", "rg --files",
+                        "rg --files src other", "rg --files file", "rg --files absent",
+                        "rg --files --hidden", "rg --files src | head", "gh pr checks 123 && true"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.invoke(command))
+        self.assertIsNone(self.invoke("git status", tool="Read"))
+        self.assertIsNone(self.invoke("git status", replacement="rtk git status && true"))
+        self.binary.unlink()
+        self.assertIsNone(self.invoke("git status"))
+
+    def test_custom_rule_uses_absolute_tool_path_and_requires_an_exact_match(self):
+        tool = self.root / "git"
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o700)
+        self.policy.write_text(json.dumps([{"command": "git status", "executable": str(tool)}]))
+        self.assertEqual(self.invoke("git status"), [str(self.binary), str(tool), "status"])
+        self.assertIsNone(self.invoke("git status --short"))
+        self.assertIsNone(self.invoke("git status && true"))
+        tool.chmod(0o600)
+        self.assertIsNone(self.invoke("git status"))
+
+    def test_installed_entry_point_calls_the_gate_and_user_binary(self):
+        hooks = self.root / ".codex/hooks"
+        gate = hooks / "gate/rtk"
+        gate.parent.mkdir(parents=True)
+        for source in (self.script, self.policy):
+            shutil.copyfile(source, hooks / source.name)
+        shutil.copyfile(FILES / "rtk-gate.sh", gate)
+        gate.chmod(0o700)
+        binary = self.root / ".local/bin/rtk"
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile(self.binary, binary)
+        binary.chmod(0o700)
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": "git status"}}
+        result = subprocess.run(
+            [gate, "hook", "codex"], input=json.dumps(event), text=True, capture_output=True,
+            check=True, timeout=5,
+        )
+        output = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        self.assertEqual(shlex.split(output["command"]), [str(binary), "git", "status"])
+
+    def test_invalid_policy_fails_open(self):
+        self.policy.write_text("{ broken")
+        self.assertIsNone(self.invoke("git status"))
+
+
+class Configuration(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+
+    def test_migrates_history_once_and_keeps_user_toml(self):
+        config = self.home / ".config/rtk/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('# local entry\n[display]\ncolors = false\n')
+        data = self.home / ".local/share/rtk"
+        data.mkdir(parents=True)
+        with closing(sqlite3.connect(data / "history.db")) as db:
+            db.execute("CREATE TABLE example (name TEXT)")
+            db.execute("INSERT INTO example VALUES ('prior entry')")
+            db.commit()
+        changed, history = configure.configure_history(self.home)
+        self.assertTrue(changed)
+        self.assertEqual(history, data / "history")
+        self.assertIn("# local entry", config.read_text())
+        self.assertFalse(tomllib.loads(config.read_text())["display"]["colors"])
+        with closing(sqlite3.connect(history / "history.db")) as db:
+            self.assertEqual(db.execute("SELECT name FROM example").fetchone()[0], "prior entry")
+            db.execute("INSERT INTO example VALUES ('new entry')")
+            db.commit()
+        self.assertEqual(configure.configure_history(self.home), (False, history))
+        with closing(sqlite3.connect(history / "history.db")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM example").fetchone()[0], 2)
+
+    def test_existing_custom_database_path_is_preserved(self):
+        config = self.home / ".config/rtk/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[tracking]\nenabled = false\nhistory_days = 7\ndatabase_path = "/custom/history.db"\n')
+        original = config.read_text()
+        _, history = configure.configure_history(self.home)
+        self.assertEqual(config.read_text(), original)
+        self.assertIsNone(history)
+
+    def test_adopts_legacy_gate_and_preserves_other_hooks(self):
+        hooks = self.home / "hooks.json"
+        other = {"type": "command", "command": "other hook"}
+        first = {"matcher": "Bash", "hooks": [{"type": "command", "command": "legacy"}, other]}
+        second = {"matcher": "Edit", "hooks": [{"type": "command", "command": "edits"}]}
+        hooks.write_text(json.dumps({"hooks": {"PreToolUse": [first, second]}}))
+        self.assertTrue(configure.register_gate(hooks, "/gate/rtk hook codex", "legacy"))
+        groups = json.loads(hooks.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(groups[0]["hooks"], [{"type": "command", "command": "/gate/rtk hook codex"}, other])
+        self.assertEqual(groups[1], second)
+        self.assertFalse(configure.register_gate(hooks, "/gate/rtk hook codex", "legacy"))
+
+    def test_removes_duplicate_stock_registration_but_keeps_other_hooks(self):
+        path = self.home / "hooks.json"
+        gate = {"type": "command", "command": "/gate/rtk hook codex"}
+        native = {"type": "command", "command": "rtk hook codex"}
+        other = {"type": "command", "command": "other hook"}
+        path.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "^Bash$", "hooks": [gate]},
+            {"matcher": "Bash", "hooks": [native, other]},
+        ]}}))
+        self.assertTrue(configure.register_gate(path, gate["command"], "legacy"))
+        groups = json.loads(path.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(groups, [{"matcher": "^Bash$", "hooks": [gate]},
+                                  {"matcher": "Bash", "hooks": [other]}])
+
+    def test_history_roots_are_prepared_without_the_codex_cli(self):
+        config = self.home / "config.toml"
+        config.write_text('[sandbox_workspace_write]\nnetwork_access = true\nwritable_roots = ["/other"]\n')
+        history = self.home / "rtk/history"
+        self.assertTrue(configure.configure_roots_offline(config, history))
+        self.assertFalse(configure.configure_roots_offline(config, history))
+        policy = tomllib.loads(config.read_text())["sandbox_workspace_write"]
+        self.assertEqual(policy["writable_roots"], ["/other", str(history)])
+        self.assertTrue(policy["network_access"])
+
+    def test_codex_trust_only_targets_the_installed_hook_and_appends_history(self):
+        home = self.home
+        codex = home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = ["/existing"]\n')
+        hooks_file = codex / "hooks.json"
+        audit = self.home / "requests.json"
+        shim = """
+import json
+import sys
+from pathlib import Path
+hooks, audit = sys.argv[1:]
+requests = []
+for line in sys.stdin:
+    call = json.loads(line)
+    requests.append(call)
+    method = call["method"]
+    if "id" not in call:
+        continue
+    result = {}
+    if method == "hooks/list":
+        result = {"data": [{"hooks": [
+            {"sourcePath": hooks, "command": "rtk hook codex", "eventName": "preToolUse",
+             "trustStatus": "trusted" if call["id"] == 4 else "untrusted",
+             "key": "fixture-key", "currentHash": "fixture-hash"},
+            {"sourcePath": hooks, "command": "other hook", "eventName": "preToolUse",
+             "trustStatus": "untrusted", "key": "other-key", "currentHash": "other-hash"}]}]}
+    print(json.dumps({"id": call["id"], "result": result}), flush=True)
+Path(audit).write_text(json.dumps(requests))
+"""
+        start = subprocess.Popen
+        with patch.object(configure.subprocess, "Popen", side_effect=lambda _, **kw: start(
+            [sys.executable, "-c", shim, str(hooks_file), str(audit)], **kw,
+        )):
+            self.assertTrue(configure.configure_codex(home, hooks_file, "rtk hook codex", Path("/rtk/history")))
+        (write,) = [call for call in json.loads(audit.read_text()) if call["method"] == "config/batchWrite"]
+        edits = {edit["keyPath"]: edit["value"] for edit in write["params"]["edits"]}
+        self.assertEqual(edits["hooks.state"], {"fixture-key": {"trusted_hash": "fixture-hash"}})
+        self.assertEqual(edits["sandbox_workspace_write.writable_roots"], ["/existing", "/rtk/history"])

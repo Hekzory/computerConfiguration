@@ -215,3 +215,7 @@
 
 - name: Codex - configure metrics
   ansible.builtin.import_tasks: telemetry.yml
+
+- name: Codex - configure RTK output filtering
+  ansible.builtin.import_tasks: rtk.yml
+  when: ansible_facts['architecture'] in codex_rtk_checksums

@@ -162,6 +162,44 @@ Start a new Codex session after deployment and inspect `/hooks` for the handlers
 Use a recent CLI with `PreToolUse` support. A hook error/timeout is not a guaranteed
 denial, so these checks must not be mistaken for a sandbox.
 
+## RTK output filtering
+
+On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
+release in `~/.local/bin/rtk` and registers a user hook. If the CLI is present,
+the role trusts that hook through Codex's app server. `rtk gain` recognizes the hook. The initial allowlist enables four
+compact views.
+
+- `git status`
+- `git ls-tree -r --name-only HEAD`
+- `gh pr checks <number>` for a positive numeric PR number
+- `rg --files <directory>` for one existing directory with a simple path
+
+Commands with extra flags, pipelines or shell chaining run normally.
+Prefix a call with `RTK_DISABLED=1` to request the original output.
+Use the full Git status and GitHub check views when their extra diagnostic
+detail matters.
+
+The role seeds `~/.codex/hooks/rtk-allowlist.json` and
+`~/.config/rtk/filters.toml` on first installation. Local edits to these two
+files survive reruns. To use a custom filter, add a TOML rule with an exact
+`match_command`. The seeded file has a commented example. Review the rule
+and enable it with `rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
+runs inline tests for trusted project-local `.rtk/filters.toml` files. Replace the corresponding
+allowlist string with an object containing the exact command and executable.
+
+```json
+{"command": "git status", "executable": "/usr/bin/git"}
+```
+
+The absolute tool path selects RTK's TOML filter dispatcher. An untrusted
+custom filter leaves output raw. Re-run `rtk trust` after editing a filter.
+
+`rtk gain` and `rtk gain --history` use one history for shell and Codex
+runs. The role adds `~/.local/share/rtk/history` to the Codex sandbox write
+roots, imports the default SQLite history on the first run, and preserves a
+separately configured database path. Start a new Codex session for the
+updated write roots.
+
 ## Desktop browser connection
 
 Before `mcp__cua_repl__js`, a synchronous hook checks whether the current chat has
