@@ -97,6 +97,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(config["sandbox_mode"], "workspace-write")
         self.assertEqual(config["approval_policy"], "on-request")
         self.assertEqual(config["approvals_reviewer"], "user")
+        self.assertEqual(config["shell_environment_policy"]["set"]["CODEX_COMMIT_CHECKS"], "1")
         self.assertEqual(config["sandbox_workspace_write"], {"network_access": True})
         self.assertEqual(config["model_reasoning_effort"], "high")
         self.assertEqual(config["plan_mode_reasoning_effort"], "high")
