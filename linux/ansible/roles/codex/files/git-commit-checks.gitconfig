@@ -1,0 +1,12 @@
+# Named hooks require Git 2.54 or later. Codex sets CODEX_COMMIT_CHECKS in tool shells.
+[hook "codex-gitleaks"]
+    event = pre-commit
+    command = "if test \"${CODEX_COMMIT_CHECKS:-}\" = 1; then exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py gitleaks; fi"
+
+[hook "codex-uv-lock"]
+    event = pre-commit
+    command = "if test \"${CODEX_COMMIT_CHECKS:-}\" = 1; then exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py uv; fi"
+
+[hook "codex-shellcheck"]
+    event = pre-commit
+    command = "if test \"${CODEX_COMMIT_CHECKS:-}\" = 1; then exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py shellcheck; fi"
