@@ -232,6 +232,6 @@ codex_corporate_mcp_policy:
       default_tools_approval_mode: prompt
       tools:
         list-repos:
-          approval_mode: auto
+          approval_mode: approve
         search-docs:
-          approval_mode: auto
+          approval_mode: approve
