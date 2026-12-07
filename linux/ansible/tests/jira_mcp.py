@@ -54,6 +54,12 @@ class JiraFixture(BaseHTTPRequestHandler):
             return self.reply(200, {"id": "1", "renderedBody": "<p>ok</p>"})
         if path == "/jira/rest/api/2/myself":
             return self.reply(200, {"name": "tester"})
+        if path == "/jira/rest/api/2/issue/TEST-1/transitions":
+            return self.reply(200, {"transitions": [{"id": "3", "name": "Close", "fields": {
+                "resolution": {"required": True, "allowedValues": [
+                    {"id": "1", "name": "Done"}, {"id": "10000", "name": "Done"},
+                ]},
+            }}]})
         return self.reply(404, {})
 
 
@@ -91,7 +97,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(writes, {"add_comment", "edit_comment", "create_issue", "edit_issue",
                                           "link_issues", "unlink_issues", "transition_issue", "assign_issue",
                                           "upload_attachment"})
-                result = await session.call_tool("whoami", {})
+                result = await session.call_tool("get_issue", {"issue": "TEST-1"})
                 self.assertTrue(result.is_error)
                 url = result.content[0].text.split()[-1]
                 with urlopen(url, timeout=5) as form:
@@ -111,6 +117,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 result = await session.call_tool("whoami", {})
                 self.assertFalse(result.is_error)
                 self.assertEqual(result.structured_content["name"], "tester")
+                for resolution in ("10000", 10000):
+                    preview = await session.call_tool("transition_issue", {
+                        "issue": "TEST-1", "transition": "Close", "resolution": resolution,
+                    })
+                    self.assertFalse(preview.is_error)
+                    self.assertEqual(preview.structured_content["payload"]["fields"]["resolution"], {"id": "10000"})
                 pending = asyncio.create_task(session.call_tool("get_rendered", {"issue": "TEST-1", "comment_id": "last"}))
                 self.assertTrue(await asyncio.to_thread(jira.read_started.wait, 5))
                 result = await session.call_tool("connection_setup", {})
@@ -184,10 +196,12 @@ class ReadResults(unittest.TestCase):
             self.assertEqual(server.board_configuration(3, raw=True), board)
 
     def test_link_receipt_excludes_unrelated_links(self):
+        blocks = {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}
         link = {"id": "1", "type": "Blocks", "target": "TEST-2", "direction": "outward",
                 "relation": "blocks", "fields": {"summary": "Unneeded in receipt"}}
-        with patch.object(server, "list_links", return_value=[link, {**link, "direction": "inward"}]):
-            receipt = server.link_receipts("TEST-1", {("test-2", "Blocks", "outward")})
+        reverse_link = {**link, "id": "2", "direction": "inward", "relation": "is blocked by"}
+        with patch.object(server, "list_links", return_value=[link, reverse_link]):
+            receipt = server.link_receipts("TEST-1", [("test-2", blocks, "outward")])
         self.assertEqual(receipt, [{k: v for k, v in link.items() if k != "fields"}])
 
 
@@ -247,9 +261,64 @@ class Writes(unittest.TestCase):
                 result = server.create_issue("TEST", "Update", links=links, preview=False)
                 self.assertEqual(result["key"], "TEST-1")
                 self.assertEqual(result["links"][0]["error"], "limit")
+                self.assertIn("Expected links missing", result["verification_error"])
                 link = c.request.call_args_list[1].kwargs["body"]
                 self.assertEqual(link["inwardIssue"]["key"], "TEST-2")
                 self.assertEqual(link["outwardIssue"]["key"], "TEST-1")
+
+    def test_create_issue_verifies_reverse_symmetric_inline_link(self):
+        c = Mock(base="https://jira.example")
+        c.request.return_value = {"key": "TEST-1"}
+        relates = {"name": "Relates", "inward": "relates to", "outward": "relates to"}
+        link = {"id": "7", "type": relates, "inwardIssue": {"key": "TEST-2"}}
+        with (patch.object(server, "client", return_value=c),
+              patch.object(server, "list_link_types", return_value=[relates]),
+              patch.object(server, "inline_links_supported", return_value=True),
+              patch.object(server, "get", return_value={"fields": {"issuelinks": [link]}})):
+            result = server.create_issue("TEST", "Update", preview=False,
+                                         links=[server.Link(target="TEST-2", relation="relates to")])
+        c.request.assert_called_once()
+        inline = c.request.call_args.kwargs["body"]["update"]["issuelinks"][0]["add"]
+        self.assertEqual(inline["outwardIssue"], {"key": "TEST-2"})
+        self.assertEqual(result["verification"], [{"id": "7", "type": "Relates", "target": "TEST-2",
+                                                   "direction": "inward", "relation": "relates to"}])
+
+    def test_link_issues_reuses_reverse_symmetric_link(self):
+        c = Mock()
+        relates = {"name": "Relates", "inward": "relates to", "outward": "relates to"}
+        reverse_link = {"id": "7", "type": relates, "inwardIssue": {"key": "TEST-2"}}
+        linked_issue = {"fields": {"issuelinks": [reverse_link]}}
+        with (patch.object(server, "client", return_value=c),
+              patch.object(server, "list_link_types", return_value=[relates]),
+              patch.object(server, "get", side_effect=[
+                  {"fields": {"issuelinks": []}}, linked_issue, linked_issue,
+              ])):
+            created = server.link_issues("TEST-1", "relates to", "TEST-2", preview=False)
+            self.assertTrue(created["created"])
+            self.assertEqual(created["verification"][0]["id"], "7")
+            existing = server.link_issues("TEST-1", "relates to", "TEST-2", preview=False)
+            self.assertTrue(existing["exists"])
+        c.request.assert_called_once()
+
+    def test_transition_accepts_resolution_ids_and_rejects_ambiguous_names(self):
+        c = Mock()
+        choices = [{"name": "Done", "id": "1"}, {"name": "Done", "id": "10000"}]
+        transitions = [{"name": "Close", "id": "3", "fields": {"resolution": {
+            "required": True, "allowedValues": choices}}}]
+        with (patch.object(server, "client", return_value=c),
+              patch.object(server, "get", return_value={"transitions": transitions})):
+            for ambiguous in ("Done", "DONE"):
+                with self.subTest(resolution=ambiguous):
+                    with self.assertRaisesRegex(client.JiraError, r"Ambiguous resolution.*Done \(1\), Done \(10000\)"):
+                        server.transition_issue("TEST-1", "Close", resolution=ambiguous, preview=False)
+            with self.assertRaisesRegex(client.JiraError, r"Allowed resolutions: Done \(1\), Done \(10000\)"):
+                server.transition_issue("TEST-1", "Close", resolution="99999", preview=False)
+            preview = server.transition_issue("TEST-1", "Close", resolution="10000")
+            body = {"transition": {"id": "3"}, "fields": {"resolution": {"id": "10000"}}}
+            self.assertEqual(preview["payload"], body)
+            c.request.assert_not_called()
+            server.transition_issue("TEST-1", "Close", resolution=10000, preview=False)
+            c.request.assert_called_once_with("POST", "/rest/api/2/issue/TEST-1/transitions", body=body)
 
     def test_resolution_validation_and_lint(self):
         choices = [{"name": "Fixed", "id": "1"}, {"name": "FIXED", "id": "2"}]
