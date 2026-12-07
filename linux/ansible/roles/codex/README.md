@@ -132,11 +132,15 @@ index, including for `git commit -a` and commits with explicit paths.
 - Gitleaks scans staged changes with full redaction. Leaks, whitespace errors
   and conflict markers reported by `git diff --cached --check` block the commit.
 - Changes to `pyproject.toml`, `uv.lock`, uv config, Python version pins,
-  `setup.py`, `setup.cfg` or `requirements*.{txt,in}` trigger a lock check for
-  the affected projects. `uv lock --check` runs in a temporary checkout of the
-  index with builds and Python downloads disabled. Failures are warnings.
+  `setup.py`, `setup.cfg` or `requirements*.{txt,in}` trigger a lock check when
+  the affected project has a tracked `uv.lock`, `uv.toml`, or `[tool.uv]`
+  configuration, or belongs to a uv workspace. The check honors
+  `tool.uv.managed = false` and detects staged deletions of `uv.lock`.
+  `uv lock --check` runs in a temporary checkout of the index with builds
+  and Python downloads disabled. Check failures and a missing uv are warnings.
 - ShellCheck reads staged shell scripts by extension or shebang, including
-  extensionless Bash scripts. Diagnostics block the commit.
+  extensionless Bash scripts. Diagnostics block the commit. A missing
+  ShellCheck produces a warning and skips the check.
 
 The SSH-to-fish guard is copied unchanged from
 `files/ssh-fish-guard.py`. Its deployed copy is independent of

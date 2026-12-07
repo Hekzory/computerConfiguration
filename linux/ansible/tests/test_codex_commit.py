@@ -18,6 +18,8 @@ class CommitChecks(unittest.TestCase):
         if tuple(map(int, version.split(".")[:2])) < (2, 54):
             self.skipTest("Named Git hooks require Git 2.54+")
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tools = temp / "bin"
+        self.tools.mkdir()
         self.repo = temp / "repo"
         self.repo.mkdir()
         config = temp / "gitconfig"
@@ -25,12 +27,12 @@ class CommitChecks(unittest.TestCase):
             "/usr/bin/python3 /etc/codex/hooks/git-commit-checks.py",
             shlex.join([sys.executable, str(FILES / "git-commit-checks.py")]),
         ))
-        scanner = temp / "gitleaks"
+        scanner = self.tools / "gitleaks"
         scanner.write_text("#!/bin/sh\nexit 0\n")
         scanner.chmod(0o755)
         self.env = {
             **os.environ,
-            "PATH": f"{temp}:{os.environ['PATH']}",
+            "PATH": f"{self.tools}:{os.environ['PATH']}",
             "GIT_CONFIG_SYSTEM": str(config),
             "GIT_CONFIG_NOSYSTEM": "0",
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -73,6 +75,27 @@ class CommitChecks(unittest.TestCase):
         self.env.pop("CODEX_COMMIT_CHECKS")
         self.assertIn("project-hook", self.git("commit", "-m", "Outside Codex").stderr)
 
+    def test_missing_optional_checkers_do_not_block(self):
+        (self.tools / "git").symlink_to(shutil.which("git"))
+        self.env["PATH"] = str(self.tools)
+        self.stage("run.sh", "#!/bin/bash\necho $1\n")
+        self.stage("pyproject.toml", '[project]\nname = "app"\nversion = "1"\n\n[tool.uv]\n')
+        result = self.git("commit", "-m", "Missing optional tools")
+        self.assertIn("warning: uv is unavailable", result.stderr)
+        self.assertIn("warning: ShellCheck is unavailable", result.stderr)
+
+    def test_uv_skips_projects_without_uv_locking(self):
+        uv = self.tools / "uv"
+        uv.write_text("#!/bin/sh\necho unexpected-uv-invocation >&2\nexit 1\n")
+        uv.chmod(0o755)
+        original = '[project]\nname = "app"\nversion = "1"\n'
+        self.stage("plain/pyproject.toml", original)
+        self.stage("plain/.python-version", "3.12\n")
+        self.stage("unmanaged/pyproject.toml", original + "\n[tool.uv]\nmanaged = false\n")
+        result = self.git("commit", "-m", "Other Python projects")
+        self.assertNotIn("unexpected-uv-invocation", result.stderr)
+        self.assertNotIn("Codex pre-commit warning", result.stderr)
+
     @unittest.skipUnless(shutil.which("shellcheck"), "ShellCheck is unavailable")
     def test_staged_shell_content_and_commit_with_paths(self):
         good = '#!/usr/bin/env bash\nprintf "%s\\n" "$1"\n'
@@ -105,4 +128,34 @@ class CommitChecks(unittest.TestCase):
         path.write_text(original)
         stale = self.git("commit", "-m", "Change staged metadata")
         self.assertIn("uv lock --check failed in python service", stale.stderr)
+        self.assertIn("lockfile", stale.stderr)
+
+        self.git("rm", "--cached", "--", "python service/uv.lock")
+        missing = self.git("commit", "-m", "Remove the uv lockfile")
+        self.assertIn("uv lock --check failed in python service", missing.stderr)
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
+    def test_uv_checks_a_workspace_when_only_a_member_changes(self):
+        self.stage(
+            "pyproject.toml",
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/excluded"]\n',
+        )
+        original = '[project]\nname = "member"\nversion = "1"\nrequires-python = ">=3.12"\n'
+        member = self.stage("packages/member/pyproject.toml", original)
+        excluded = self.stage("packages/excluded/pyproject.toml", original)
+        subprocess.run(["uv", "lock"], cwd=self.repo, env=self.env,
+                       capture_output=True, timeout=10, check=True)
+        self.git("add", "--", "uv.lock")
+        clean = self.git("commit", "-m", "Initial uv workspace")
+        self.assertNotIn("Codex pre-commit warning", clean.stderr)
+
+        excluded.write_text(original.replace('"1"', '"2"'))
+        self.git("add", "--", "packages/excluded/pyproject.toml")
+        skipped = self.git("commit", "-m", "Update the excluded project")
+        self.assertNotIn("Codex pre-commit warning", skipped.stderr)
+
+        member.write_text(original.replace('"1"', '"2"'))
+        self.git("add", "--", "packages/member/pyproject.toml")
+        stale = self.git("commit", "-m", "Update uv workspace member")
+        self.assertIn("uv lock --check failed in .", stale.stderr)
         self.assertIn("lockfile", stale.stderr)

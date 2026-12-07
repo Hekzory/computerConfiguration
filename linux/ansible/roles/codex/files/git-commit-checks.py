@@ -3,9 +3,11 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 
 UV_CONFIG = {"uv.toml", ".python-version", ".python-versions"}
@@ -49,10 +51,13 @@ def affected_uv_projects():
         *(f":(glob)**/{name}" for name in UV_INPUTS),
     )
     if not changed:
-        return []
+        return set(), set(), set()
+    files = git_paths(
+        "ls-files", "-z", "--",
+        ":(glob)**/pyproject.toml", ":(glob)**/uv.lock", ":(glob)**/uv.toml",
+    )
     projects = {
-        path.parent
-        for path in git_paths("ls-files", "-z", "--", ":(glob)**/pyproject.toml")
+        path.parent for path in files if path.name == "pyproject.toml"
     }
     affected = set()
     for path in changed:
@@ -61,34 +66,84 @@ def affected_uv_projects():
             affected.add(nearest)
         if path.name in UV_CONFIG:
             affected.update(project for project in projects if path.parent in project.parents)
-    return sorted(affected)
+    if not affected:
+        return set(), set(), set()
+
+    # Include a staged deletion of uv.lock so the check can report it missing.
+    configured = {path.parent for path in files if path.name in {"uv.lock", "uv.toml"}}
+    configured.update(path.parent for path in changed if path.name == "uv.lock")
+    relevant = affected | {parent for project in affected for parent in project.parents}
+    workspaces, unmanaged = set(), set()
+    for project in relevant & projects:
+        manifest = subprocess.check_output(["git", "cat-file", "blob", f":{project / 'pyproject.toml'}"])
+        try:
+            data = tomllib.loads(manifest.decode("utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            continue
+        tool = data.get("tool")
+        settings = tool.get("uv") if isinstance(tool, dict) else None
+        if not isinstance(settings, dict):
+            continue
+        if settings.get("managed") is False:
+            unmanaged.add(project)
+            continue
+        configured.add(project)
+        if isinstance(settings.get("workspace"), dict):
+            workspaces.add(project)
+
+    direct = affected & (configured - unmanaged)
+    members = {
+        project for project in affected - direct - unmanaged
+        if workspaces.intersection(project.parents)
+    }
+    return direct, members, workspaces
+
+
+def run_uv(executable, args, snapshot, project, env):
+    description = "uv " + " ".join(args[:2])
+    try:
+        result = subprocess.run(
+            [executable, *args, "--no-python-downloads"],
+            cwd=snapshot / project, env=env, capture_output=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"Codex pre-commit warning: {description} timed out in {project}.", file=sys.stderr)
+        return None
+    if result.returncode:
+        print(f"Codex pre-commit warning: {description} failed in {project}.", file=sys.stderr)
+        sys.stderr.buffer.write(result.stdout + result.stderr)
+        return None
+    return result.stdout
 
 
 def check_uv():
-    projects = affected_uv_projects()
-    if not projects:
+    projects, members, workspaces = affected_uv_projects()
+    if not projects and not members:
+        return 0
+    executable = shutil.which("uv")
+    if executable is None:
+        print("Codex pre-commit warning: uv is unavailable on PATH. Skipping the lock check.", file=sys.stderr)
         return 0
     git_local_vars = subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
     env = {key: value for key, value in os.environ.items() if key not in git_local_vars}
     # Keep workspace members and relative path dependencies available, even
     # when the worktree has different content from the pending commit.
-    with tempfile.TemporaryDirectory(prefix="codex-uv-lock-") as snapshot:
+    with tempfile.TemporaryDirectory(prefix="codex-uv-lock-") as directory:
+        snapshot = Path(directory).resolve()
         subprocess.run(
             ["git", "checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={snapshot}/"],
             check=True,
         )
-        for project in projects:
-            try:
-                result = subprocess.run(
-                    ["uv", "lock", "--check", "--no-build", "--no-python-downloads"],
-                    cwd=Path(snapshot) / project, env=env, capture_output=True, timeout=30,
-                )
-            except subprocess.TimeoutExpired:
-                print(f"Codex pre-commit warning: uv lock --check timed out in {project}.", file=sys.stderr)
-                continue
-            if result.returncode:
-                print(f"Codex pre-commit warning: uv lock --check failed in {project}.", file=sys.stderr)
-                sys.stderr.buffer.write(result.stdout + result.stderr)
+        workspace_paths = {snapshot / workspace: workspace for workspace in workspaces}
+        for member in sorted(members):
+            # Ask uv to apply workspace member and exclude globs to the snapshot.
+            output = run_uv(executable, ["workspace", "dir"], snapshot, member, env)
+            if output is not None:
+                root = workspace_paths.get(Path(os.fsdecode(output.removesuffix(b"\n"))))
+                if root is not None:
+                    projects.add(root)
+        for project in sorted(projects):
+            run_uv(executable, ["lock", "--check", "--no-build"], snapshot, project, env)
     return 0
 
 
@@ -126,9 +181,13 @@ def check_shellcheck():
             command.append("--shell=bash")
         # Use the nearest existing directory so ShellCheck finds project config.
         directory = next(parent for parent in path.parents if parent.is_dir())
-        result = subprocess.run(
-            [*command, "-"], input=content, cwd=directory, stdout=subprocess.PIPE,
-        )
+        try:
+            result = subprocess.run(
+                [*command, "-"], input=content, cwd=directory, stdout=subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            print("Codex pre-commit warning: ShellCheck is unavailable on PATH. Skipping.", file=sys.stderr)
+            return int(failed)
         for line in result.stdout.splitlines():
             if line.startswith(b"-:"):
                 line = os.fsencode(path) + line[1:]
