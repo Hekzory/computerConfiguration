@@ -79,7 +79,11 @@ def read_profile(name):
 
 def scope_selector(scope):
     keys = scope.keys()
-    if not keys & SCOPE_KEYS or keys - SCOPE_KEYS - EXTRA_SCOPE_KEYS:
+    unknown_keys = keys - SCOPE_KEYS - EXTRA_SCOPE_KEYS
+    if unknown_keys:
+        names = ", ".join(repr(key) for key in sorted(unknown_keys))
+        raise MetricsError(f"Unsupported scope keys {names}. Put these labels in the query or match selectors.")
+    if not keys & SCOPE_KEYS:
         raise MetricsError("Scope needs an exact namespace, service, product, instance or mesh identifier. See the skill.")
     if any(not 0 < len(value) <= 256 or not value.isprintable() for value in scope.values()):
         raise MetricsError("Scope values must be non-empty printable strings.")
@@ -107,8 +111,13 @@ def window(start, end):
 
 def range_params(start, end, step):
     first, last = window(start, end)
-    if (last - first) // timedelta(seconds=step) + 1 > MAX_POINTS_PER_SERIES:
-        raise MetricsError("Increase step_seconds or narrow the window to at most 2000 points per series.")
+    # The range includes the first point, so the step must exceed the span divided by the point limit.
+    minimum_step = (last - first) // timedelta(seconds=MAX_POINTS_PER_SERIES) + 1
+    if step < minimum_step:
+        raise MetricsError(
+            f"Use step_seconds >= {minimum_step} for this window or shorten it "
+            f"to keep at most {MAX_POINTS_PER_SERIES} points per series."
+        )
     return [("start", first.isoformat()), ("end", last.isoformat()), ("step", f"{step}s")]
 
 
