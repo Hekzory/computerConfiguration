@@ -14,7 +14,13 @@
 +        args: Vec<OsString>,
 +    },
 +
-@@ -3692,0 +3705,8 @@
+@@ -1962,0 +1975,5 @@
++
++    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
++        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
++        return core::conservative_view::execute(&argv, Some(view));
++    }
+@@ -3692,0 +3710,8 @@
 +            HookCommands::ViewKey { args } => {
 +                if let Some(key) = core::conservative_view::key(&args) {
 +                    println!("{key}");
@@ -23,7 +29,7 @@
 +                    1
 +                }
 +            }
-@@ -3739,0 +3760,2 @@
+@@ -3739,0 +3765,2 @@
 +
 +        Commands::View { args } => core::conservative_view::run(&args)?,
 --- a/src/core/constants.rs
@@ -143,9 +149,99 @@
 +        }
 +    }
 +
+--- a/src/core/toml_filter.rs
++++ b/src/core/toml_filter.rs
+@@ -72,0 +73,2 @@
++    #[serde(default)]
++    pub argv: Vec<String>,
+@@ -90,0 +93,2 @@
++    exclude_command: Option<String>,
++    view: Option<super::conservative_view::ViewDef>,
+@@ -145,0 +150,2 @@
++    exclude_regex: Option<Regex>,
++    pub view: Option<super::conservative_view::View>,
+@@ -199,0 +206,8 @@
++        }
++
++        #[cfg(all(unix, not(test)))]
++        if let Some(content) = system_filters() {
++            match Self::parse_and_compile(&content, "/etc/rtk/filters.toml") {
++                Ok(f) => filters.extend(f),
++                Err(err) => eprintln!("[rtk] warning: system filters: {err}"),
++            }
+@@ -260,0 +275,18 @@
++}
++
++// Host defaults are installed by the administrator. The normal trust-gated
++// project and user files have priority over this file.
++#[cfg(all(unix, not(test)))]
++fn system_filters() -> Option<String> {
++    use std::io::Read as _;
++    use std::os::unix::fs::MetadataExt as _;
++    let file = std::fs::File::open("/etc/rtk/filters.toml").ok()?;
++    let metadata = file.metadata().ok()?;
++    if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
++        return None;
++    }
++    let mut content = String::new();
++    file.take(256 * 1024 + 1)
++        .read_to_string(&mut content)
++        .ok()?;
++    (content.len() <= 256 * 1024).then_some(content)
+@@ -329,0 +362,15 @@
++    if def.view.is_some()
++        && (def.strip_ansi
++            || !def.replace.is_empty()
++            || !def.match_output.is_empty()
++            || !def.strip_lines_matching.is_empty()
++            || !def.keep_lines_matching.is_empty()
++            || def.truncate_lines_at.is_some()
++            || def.head_lines.is_some()
++            || def.tail_lines.is_some()
++            || def.max_lines.is_some()
++            || def.on_empty.is_some()
++            || def.filter_stderr)
++    {
++        return Err("view cannot be combined with text filtering options".into());
++    }
+@@ -398,0 +446,10 @@
++        exclude_regex: def
++            .exclude_command
++            .as_deref()
++            .map(Regex::new)
++            .transpose()
++            .map_err(|error| format!("invalid exclude_command regex: {error}"))?,
++        view: def
++            .view
++            .map(super::conservative_view::ViewDef::compile)
++            .transpose()?,
+@@ -594 +651,7 @@
+-    filters.iter().find(|f| f.match_regex.is_match(command))
++    filters.iter().find(|f| {
++        f.match_regex.is_match(command)
++            && !f
++                .exclude_regex
++                .as_ref()
++                .is_some_and(|exclude| exclude.is_match(command))
++    })
+@@ -874 +937,13 @@
+-            let actual = apply_filter(compiled, &test.input);
++            let actual = if let Some(view) = &compiled.view {
++                let argv = test
++                    .argv
++                    .into_iter()
++                    .map(std::ffi::OsString::from)
++                    .collect::<Vec<_>>();
++                let output = view.apply(test.input.as_bytes(), &argv);
++                output
++                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
++                    .unwrap_or(test.input)
++            } else {
++                apply_filter(compiled, &test.input)
++            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,366 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -157,169 +253,168 @@
 +use std::path::Path;
 +use std::sync::LazyLock;
 +
-+use super::{shell, stream, user_env, utils};
++use super::{shell, stream, toml_filter, user_env, utils};
 +
 +const LIMIT: usize = 2 * 1024 * 1024;
-+const STATUS_ADVICE: [&[u8]; 4] = [
-+    b"  (use \"git add <file>...\" to include in what will be committed)\n",
-+    b"  (use \"git add <file>...\" to update what will be committed)\n",
-+    b"  (use \"git restore <file>...\" to discard changes in working directory)\n",
-+    b"  (use \"git restore --staged <file>...\" to unstage)\n",
-+];
 +
-+static PATH_ARGUMENT: LazyLock<Regex> =
-+    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*\z").unwrap());
-+static SEARCH_WORD: LazyLock<Regex> =
-+    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").unwrap());
-+static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
-+    Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*\z").unwrap()
-+});
 +static OTHER_CONTROL: LazyLock<Regex> =
 +    LazyLock::new(|| Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap());
 +static HTTP_LINK: LazyLock<Regex> =
 +    LazyLock::new(|| Regex::new(r"\Ahttps?://[A-Za-z0-9.:-]+/[!-~]+\z").unwrap());
-+static GO_RESULT: LazyLock<Regex> = LazyLock::new(|| {
-+    Regex::new(
-+        r"\A(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])\z",
-+    )
-+    .unwrap()
-+});
-+static JOURNAL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-+    Regex::new(concat!(
-+        r"\A(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) ",
-+        r"[A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: ",
-+    ))
-+    .unwrap()
-+});
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct ViewDef {
++    allowlist_key: Option<String>,
++    #[serde(default = "default_minimum")]
++    min_savings_percent: usize,
++    operation: OperationDef,
++}
++
++fn default_minimum() -> usize {
++    5
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
++enum OperationDef {
++    StripExactLines { lines: Vec<String> },
++    DirectoryPrefix { argument: usize },
++    GroupPrefixes { pattern: String },
++    GroupPaths,
++    GroupUrlColumn { column: usize, row_pattern: String },
++    CompactJson,
++}
 +
 +#[derive(Debug)]
-+enum View<'a> {
-+    DirPrefix(&'a str),
-+    GhLog,
-+    GitPaths,
-+    GhChecks,
-+    GitStatus,
-+    Json,
-+    GoTest,
-+    Journal,
++enum Operation {
++    StripExactLines(Vec<Vec<u8>>),
++    DirectoryPrefix(usize),
++    GroupPrefixes(Regex),
++    GroupPaths,
++    GroupUrlColumn { column: usize, row_pattern: Regex },
++    CompactJson,
 +}
 +
-+fn positive_number(value: &str) -> bool {
-+    value.starts_with(|c: char| matches!(c, '1'..='9')) && value.bytes().all(|b| b.is_ascii_digit())
++#[derive(Debug)]
++pub struct View {
++    allowlist_key: Option<String>,
++    min_savings_percent: usize,
++    operation: Operation,
 +}
 +
-+fn readable_api(endpoint: &str) -> bool {
-+    ENDPOINT.is_match(endpoint) && !endpoint.eq_ignore_ascii_case("graphql")
++impl ViewDef {
++    pub fn compile(self) -> Result<View, String> {
++        if self.min_savings_percent > 100 {
++            return Err("view.min_savings_percent must be between 0 and 100".into());
++        }
++        let operation = match self.operation {
++            OperationDef::StripExactLines { lines } => {
++                if lines.is_empty() || lines.iter().any(|line| line.contains(['\n', '\r'])) {
++                    return Err(
++                        "strip-exact-lines requires single lines without line terminators".into(),
++                    );
++                }
++                Operation::StripExactLines(
++                    lines
++                        .into_iter()
++                        .map(|line| (line + "\n").into_bytes())
++                        .collect(),
++                )
++            }
++            OperationDef::DirectoryPrefix { argument } if argument > 0 => {
++                Operation::DirectoryPrefix(argument)
++            }
++            OperationDef::DirectoryPrefix { .. } => {
++                return Err(
++                    "directory-prefix argument is a one-based option or argument position".into(),
++                );
++            }
++            OperationDef::GroupPrefixes { pattern } => {
++                let pattern = Regex::new(&pattern).map_err(|error| error.to_string())?;
++                if !pattern.capture_names().any(|name| name == Some("prefix")) {
++                    return Err("group-prefixes requires a named prefix capture".into());
++                }
++                Operation::GroupPrefixes(pattern)
++            }
++            OperationDef::GroupPaths => Operation::GroupPaths,
++            OperationDef::GroupUrlColumn {
++                column,
++                row_pattern,
++            } if column > 0 => Operation::GroupUrlColumn {
++                column: column - 1,
++                row_pattern: Regex::new(&row_pattern).map_err(|error| error.to_string())?,
++            },
++            OperationDef::GroupUrlColumn { .. } => {
++                return Err("group-url-column column is one-based".into());
++            }
++            OperationDef::CompactJson => Operation::CompactJson,
++        };
++        Ok(View {
++            allowlist_key: self.allowlist_key,
++            min_savings_percent: self.min_savings_percent,
++            operation,
++        })
++    }
 +}
 +
-+fn directory<'a>(key: &'static str, path: &'a str) -> Option<(&'static str, View<'a>)> {
-+    (PATH_ARGUMENT.is_match(path) && Path::new(path).is_dir())
-+        .then_some((key, View::DirPrefix(path)))
-+}
-+
-+fn select<'a>(tool: &str, args: &[&'a str]) -> Option<(&'static str, View<'a>)> {
-+    use View::*;
-+
-+    let rule = match (tool, args) {
-+        ("git", ["status"]) => ("git status", GitStatus),
-+        ("git", ["ls-files"]) => ("git ls-files", GitPaths),
-+        ("git", ["ls-files", "--others", "--exclude-standard"]) => {
-+            ("git ls-files --others --exclude-standard", GitPaths)
-+        }
-+        ("git", ["ls-tree", "-r", "--name-only", "HEAD"]) => {
-+            ("git ls-tree -r --name-only HEAD", GitPaths)
-+        }
-+        ("git", ["diff", "--name-only"]) => ("git diff --name-only", GitPaths),
-+        ("git", ["diff", "--cached", "--name-only"]) => ("git diff --cached --name-only", GitPaths),
-+        ("git", ["show", "--format=", "--name-only", "HEAD"]) => {
-+            ("git show --format= --name-only HEAD", GitPaths)
-+        }
-+        ("gh", ["pr", "checks", id]) if positive_number(id) => ("gh pr checks <number>", GhChecks),
-+        ("gh", ["run", "view", id, "--log"]) if positive_number(id) => {
-+            ("gh run view <number> --log", GhLog)
-+        }
-+        ("gh", ["run", "view", id, "--log-failed"]) if positive_number(id) => {
-+            ("gh run view <number> --log-failed", GhLog)
-+        }
-+        ("rg", ["--files", path]) => return directory("rg --files <directory>", path),
-+        ("rg", ["-l", word, path]) if SEARCH_WORD.is_match(word) => {
-+            return directory("rg -l <word> <directory>", path);
-+        }
-+        ("rg", ["-n", word, path]) if SEARCH_WORD.is_match(word) => {
-+            return directory("rg -n <word> <directory>", path);
-+        }
-+        ("grep", ["-Rn", word, path]) if SEARCH_WORD.is_match(word) => {
-+            return directory("grep -Rn <word> <directory>", path);
-+        }
-+        ("find", [path, "-type", "f"]) => return directory("find <directory> -type f", path),
-+        ("gh", ["api", endpoint]) if readable_api(endpoint) => ("gh api <endpoint>", Json),
-+        ("gh", ["api", endpoint, "--paginate", "--slurp"]) if readable_api(endpoint) => {
-+            ("gh api <endpoint> --paginate --slurp", Json)
-+        }
-+        ("glab", ["api", endpoint]) if readable_api(endpoint) => ("glab api <endpoint>", Json),
-+        ("go", ["test"]) => ("go test", GoTest),
-+        ("go", ["test", "./..."]) => ("go test ./...", GoTest),
-+        ("journalctl", ["--no-pager", "-n", n]) if positive_number(n) => {
-+            ("journalctl --no-pager -n <number>", Journal)
-+        }
-+        _ => return None,
-+    };
-+    Some(rule)
-+}
-+
-+fn view_for_argv(argv: &[OsString]) -> Option<(&'static str, View<'_>)> {
++fn lookup(argv: &[OsString]) -> Option<&'static toml_filter::CompiledFilter> {
++    if toml_filter::toml_disabled() {
++        return None;
++    }
 +    let (program, args) = argv.split_first()?;
 +    let tool = Path::new(program).file_name()?.to_str()?;
-+    let args = args
-+        .iter()
-+        .map(|arg| arg.to_str())
-+        .collect::<Option<Vec<_>>>()?;
-+    select(tool, &args)
++    let mut command = tool.to_owned();
++    for arg in args {
++        command.push(' ');
++        command.push_str(arg.to_str()?);
++    }
++    toml_filter::find_matching_filter(&command)
 +}
 +
 +pub fn key(argv: &[OsString]) -> Option<&'static str> {
-+    view_for_argv(argv).map(|(key, _)| key)
++    let filter = lookup(argv)?;
++    let view = filter.view.as_ref()?;
++    view.matches_arguments(argv)
++        .then(|| view.allowlist_key.as_deref().unwrap_or(&filter.name))
 +}
 +
-+impl View<'_> {
-+    fn apply(&self, raw: &[u8]) -> Option<Vec<u8>> {
-+        let compact = match self {
-+            Self::GitStatus => raw
++impl View {
++    fn matches_arguments(&self, argv: &[OsString]) -> bool {
++        if let Operation::DirectoryPrefix(index) = self.operation {
++            return argv.get(index).is_some_and(|arg| {
++                arg.to_str()
++                    .is_some_and(|value| !value.starts_with('-') && Path::new(value).is_dir())
++            });
++        }
++        true
++    }
++
++    pub fn apply(&self, raw: &[u8], argv: &[OsString]) -> Option<Vec<u8>> {
++        let compact = match &self.operation {
++            Operation::StripExactLines(lines) => raw
 +                .split_inclusive(|&byte| byte == b'\n')
-+                .filter(|line| !STATUS_ADVICE.contains(line))
++                .filter(|line| !lines.iter().any(|hint| hint == line))
 +                .flatten()
 +                .copied()
 +                .collect(),
-+            Self::DirPrefix(dir) => path_view(view_text(raw)?, dir)?.into_bytes(),
-+            Self::GhLog => group_prefixes(view_text(raw)?, |line| {
-+                let (job, rest) = line.split_once('\t')?;
-+                let (step, _) = rest.split_once('\t')?;
-+                (!job.is_empty() && !step.is_empty()).then(|| &line[..job.len() + step.len() + 2])
++            Operation::DirectoryPrefix(index) => {
++                path_view(view_text(raw)?, argv.get(*index)?.to_str()?)?.into_bytes()
++            }
++            Operation::GroupPrefixes(pattern) => group_prefixes(view_text(raw)?, |line| {
++                let captures = pattern.captures(line.trim_end_matches('\n'))?;
++                let prefix = captures.name("prefix")?;
++                (prefix.start() == 0 && !prefix.is_empty()).then(|| prefix.as_str())
 +            })?
 +            .into_bytes(),
-+            Self::GitPaths => git_paths(view_text(raw)?)?.into_bytes(),
-+            Self::GhChecks => gh_checks(view_text(raw)?)?.into_bytes(),
-+            Self::Json => compact_json(raw)?,
-+            Self::GoTest => group_prefixes(view_text(raw)?, |line| {
-+                if GO_RESULT.is_match(line.trim_end_matches('\n')) {
-+                    line.rfind('/').map(|i| &line[..=i])
-+                } else {
-+                    None
-+                }
-+            })?
-+            .into_bytes(),
-+            Self::Journal => group_prefixes(view_text(raw)?, |line| {
-+                JOURNAL_PREFIX.find(line).map(|m| m.as_str())
-+            })?
-+            .into_bytes(),
++            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::GroupUrlColumn {
++                column,
++                row_pattern,
++            } => group_url_column(view_text(raw)?, *column, row_pattern)?.into_bytes(),
++            Operation::CompactJson => compact_json(raw)?,
 +        };
-+        // Status hints are safe to remove even when the relative gain is small.
-+        let threshold = if matches!(self, Self::GitStatus) {
-+            100
-+        } else {
-+            95
-+        };
-+        (compact.len() < raw.len() && compact.len() * 100 <= raw.len() * threshold)
++        (compact.len() < raw.len()
++            && compact.len() * 100 <= raw.len() * (100 - self.min_savings_percent))
 +            .then_some(compact)
 +    }
 +}
@@ -388,35 +483,23 @@
 +    Some(output)
 +}
 +
-+fn gh_checks(text: &str) -> Option<String> {
++fn group_url_column(text: &str, column: usize, row_pattern: &Regex) -> Option<String> {
 +    let rows = text
 +        .split_terminator('\n')
 +        .map(|line| {
-+            let items = line.split('\t').collect::<Vec<_>>();
-+            match items.as_slice() {
-+                [name, result, _, url] | [name, result, _, url, _]
-+                    if !name.is_empty()
-+                        && matches!(
-+                            *result,
-+                            "pass"
-+                                | "fail"
-+                                | "pending"
-+                                | "skipping"
-+                                | "skipped"
-+                                | "cancel"
-+                                | "cancelled"
-+                                | "neutral"
-+                        )
-+                        && (url.is_empty() || HTTP_LINK.is_match(url)) =>
-+                {
-+                    Some(items)
-+                }
-+                _ => None,
++            if !row_pattern.is_match(line) {
++                return None;
 +            }
++            let items: Vec<_> = line.split('\t').collect();
++            let url = items.get(column)?;
++            (url.is_empty() || HTTP_LINK.is_match(url)).then_some(items)
 +        })
 +        .collect::<Option<Vec<_>>>()?;
 +
-+    let mut urls = rows.iter().map(|row| row[3]).filter(|url| !url.is_empty());
++    let mut urls = rows
++        .iter()
++        .map(|row| row[column])
++        .filter(|url| !url.is_empty());
 +    let first = urls.next()?;
 +    let mut n = first.len();
 +    let mut count = 1;
@@ -438,14 +521,20 @@
 +    }
 +    let prefix = &first[..=directory.len()];
 +    let json_prefix = serde_json::to_string(prefix).ok()?;
-+    let mut output = format!("Shared link prefix (field 4, @/): {json_prefix}\n");
++    let mut output = format!(
++        "Shared link prefix (field {}, @/): {json_prefix}\n",
++        column + 1
++    );
 +    for row in rows {
-+        write!(output, "{}\t{}\t{}\t", row[0], row[1], row[2]).ok()?;
-+        if !row[3].is_empty() {
-+            write!(output, "@/{}", row[3].strip_prefix(prefix)?).ok()?;
-+        }
-+        if let Some(extra) = row.get(4) {
-+            write!(output, "\t{extra}").ok()?;
++        for (index, cell) in row.iter().enumerate() {
++            if index > 0 {
++                output.push('\t');
++            }
++            if index == column && !cell.is_empty() {
++                write!(output, "@/{}", cell.strip_prefix(prefix)?).ok()?;
++            } else {
++                output.push_str(cell);
++            }
 +        }
 +        output.push('\n');
 +    }
@@ -491,6 +580,11 @@
 +}
 +
 +pub fn run(argv: &[OsString]) -> Result<i32> {
++    let view = lookup(argv).and_then(|filter| filter.view.as_ref());
++    execute(argv, view)
++}
++
++pub fn execute(argv: &[OsString], view: Option<&View>) -> Result<i32> {
 +    let (program, args) = argv.split_first().context("expected a command")?;
 +    let mut child = program.to_str().map_or_else(
 +        || std::process::Command::new(program),
@@ -499,13 +593,14 @@
 +    child.args(args);
 +    let interactive =
 +        io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal();
-+    if let Some((_, view)) = view_for_argv(argv)
++    if let Some(view) = view
++        && view.matches_arguments(argv)
 +        && !interactive
 +        && user_env::var("RTK_DISABLED").as_deref() != Some("1")
 +    {
 +        let visible: Vec<_> = argv.iter().map(|arg| arg.to_string_lossy()).collect();
 +        let label = shell::display_command(&visible);
-+        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw), &label)
++        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw, argv), &label)
 +    } else {
 +        Ok(stream::status_to_exit_code(child.status()?))
 +    }
@@ -515,8 +610,50 @@
 +mod tests;
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,247 @@
 +use super::*;
++
++fn make(operation: OperationDef) -> View {
++    ViewDef {
++        allowlist_key: None,
++        min_savings_percent: 5,
++        operation,
++    }
++    .compile()
++    .unwrap()
++}
++
++fn run(operation: OperationDef, bytes: &[u8]) -> Option<Vec<u8>> {
++    make(operation).apply(bytes, &[])
++}
++
++fn group(pattern: &str, bytes: &[u8]) -> Option<Vec<u8>> {
++    run(
++        OperationDef::GroupPrefixes {
++            pattern: pattern.into(),
++        },
++        bytes,
++    )
++}
++
++fn paths(directory: &str, bytes: &[u8]) -> Option<Vec<u8>> {
++    make(OperationDef::DirectoryPrefix { argument: 2 })
++        .apply(bytes, &["example".into(), "-f".into(), directory.into()])
++}
++
++fn urls(bytes: &[u8]) -> Option<Vec<u8>> {
++    run(
++        OperationDef::GroupUrlColumn {
++            column: 4,
++            row_pattern: r"^[^	]+	(?:pass|skipping)	[^	]*	[^	]*(?:	[^	]*)?$".into(),
++        },
++        bytes,
++    )
++}
++
++const GH_LOG: &str = r"^(?P<prefix>[^	]+	[^	]+	)";
++const GO_TEST: &str = r"^(?P<prefix>ok	[A-Za-z0-9._/-]+/)pkg[0-9]+	[0-9.]+s$";
++const JOURNAL: &str = r"^(?P<prefix>Dec 07 12:34:56 lab host-service\[[0-9]+\]: )";
 +
 +fn restore_groups(output: Vec<u8>) -> Vec<u8> {
 +    let output = String::from_utf8(output).unwrap();
@@ -539,16 +676,16 @@
 +#[test]
 +fn plain_status_only_removes_exact_advice() {
 +    let state = b"interactive rebase in progress\n  (use \"git rebase --continue\" once conflicts are resolved)\n\tpath-\xff.txt\n\tsubmodule (new commits, modified content)\n";
-+    let raw = [STATUS_ADVICE[0], state, STATUS_ADVICE[2], b"\n"].concat();
++    let advice = b"  (use \"git restore <file>...\" to discard changes in working directory)\n";
++    let strip = make(OperationDef::StripExactLines {
++        lines: vec![String::from_utf8(advice[..advice.len() - 1].to_owned()).unwrap()],
++    });
++    let raw = [advice.as_slice(), state, advice, b"\n"].concat();
 +    assert_eq!(
-+        View::GitStatus.apply(&raw).unwrap(),
++        strip.apply(&raw, &[]).unwrap(),
 +        [state.as_slice(), b"\n"].concat()
 +    );
-+    assert!(
-+        View::GitStatus
-+            .apply(&STATUS_ADVICE[0][..STATUS_ADVICE[0].len() - 1])
-+            .is_none()
-+    );
++    assert!(strip.apply(&advice[..advice.len() - 1], &[]).is_none());
 +}
 +
 +#[test]
@@ -560,7 +697,7 @@
 +    ] {
 +        let raw = format!("{dir}/{row}").replace("\n", &format!("\n{dir}/"));
 +        let raw = raw.strip_suffix(&format!("{dir}/")).unwrap();
-+        let output = View::DirPrefix(dir).apply(raw.as_bytes()).unwrap();
++        let output = paths(dir, raw.as_bytes()).unwrap();
 +        let output = String::from_utf8(output).unwrap();
 +        let (header, short) = output.split_once('\n').unwrap();
 +        assert_eq!(header, format!("Prefix on every following line: {dir}/"));
@@ -574,7 +711,7 @@
 +        "path/unexpected\u{202e}\n".as_bytes(),
 +        b"path/file\x00\n",
 +    ] {
-+        assert!(View::DirPrefix("path").apply(raw).is_none());
++        assert!(paths("path", raw).is_none());
 +    }
 +}
 +
@@ -585,7 +722,7 @@
 +        "root-file\n{}{prefix}two  spaces\n\"odd\\tname\"\n{prefix}utf8-é\n",
 +        format!("{prefix}another-file\n").repeat(12),
 +    );
-+    let compact = View::GitPaths.apply(raw.as_bytes()).unwrap();
++    let compact = run(OperationDef::GroupPaths, raw.as_bytes()).unwrap();
 +    let compact = String::from_utf8(compact).unwrap();
 +    let mut restored = String::new();
 +    let mut directory = "";
@@ -608,7 +745,7 @@
 +        .map(|n| format!("name  {n}\tpass\t7s\t{prefix}{n}\t\n"))
 +        .collect::<String>();
 +    raw.push_str("skip\tskipping\t0\t\t\n");
-+    let compact = View::GhChecks.apply(raw.as_bytes()).unwrap();
++    let compact = urls(raw.as_bytes()).unwrap();
 +    let compact = String::from_utf8(compact).unwrap();
 +    assert!(compact.starts_with(&format!("Shared link prefix (field 4, @/): \"{prefix}\"\n")));
 +    assert_eq!(
@@ -619,11 +756,7 @@
 +            .collect::<Vec<_>>(),
 +        raw.lines().collect::<Vec<_>>(),
 +    );
-+    assert!(
-+        View::GhChecks
-+            .apply(format!("{raw}unexpected\tchanged-state\t\t\n").as_bytes())
-+            .is_none()
-+    );
++    assert!(urls(format!("{raw}unexpected\tchanged-state\t\t\n").as_bytes()).is_none());
 +}
 +
 +#[test]
@@ -635,14 +768,10 @@
 +        format!("{step}2026-03-01T04:05:06Z  Downloaded\n").repeat(8),
 +    );
 +    assert_eq!(
-+        restore_groups(View::GhLog.apply(raw.as_bytes()).unwrap()),
++        restore_groups(group(GH_LOG, raw.as_bytes()).unwrap()),
 +        raw.as_bytes()
 +    );
-+    assert!(
-+        View::GhLog
-+            .apply(format!("{raw}unknown field layout\n").as_bytes())
-+            .is_none()
-+    );
++    assert!(group(GH_LOG, format!("{raw}unknown field layout\n").as_bytes()).is_none());
 +}
 +
 +#[test]
@@ -651,7 +780,7 @@
 +"#;
 +    let expected = br#"{"x":9007199254740993123,"x":-0.00e+003,"y":1e90000,"note":" two  spaces \u0041 \" exact "}
 +"#;
-+    assert_eq!(View::Json.apply(raw).unwrap(), expected);
++    assert_eq!(run(OperationDef::CompactJson, raw).unwrap(), expected);
 +    for invalid in [
 +        b"\x00".as_slice(),
 +        b"{}\n{}",
@@ -659,7 +788,7 @@
 +        b"[1,]",
 +        b"{\"x\":NaN}",
 +    ] {
-+        assert!(View::Json.apply(invalid).is_none());
++        assert!(run(OperationDef::CompactJson, invalid).is_none());
 +    }
 +}
 +
@@ -670,7 +799,7 @@
 +        .map(|n| format!("ok\t{root}/pkg{n:02}\t0.002s\n"))
 +        .collect::<String>();
 +    assert_eq!(
-+        restore_groups(View::GoTest.apply(raw.as_bytes()).unwrap()),
++        restore_groups(group(GO_TEST, raw.as_bytes()).unwrap()),
 +        raw.as_bytes()
 +    );
 +    for tail in [
@@ -678,11 +807,7 @@
 +        "--- FAIL: TestOne (0.00s)\n",
 +        "{\"Action\":\"skip\"}\n",
 +    ] {
-+        assert!(
-+            View::GoTest
-+                .apply(format!("{raw}{tail}").as_bytes())
-+                .is_none()
-+        );
++        assert!(group(GO_TEST, format!("{raw}{tail}").as_bytes()).is_none());
 +    }
 +}
 +
@@ -695,31 +820,41 @@
 +        format!("{parent}[099]: another source\n").repeat(8),
 +    );
 +    assert_eq!(
-+        restore_groups(View::Journal.apply(raw.as_bytes()).unwrap()),
++        restore_groups(group(JOURNAL, raw.as_bytes()).unwrap()),
 +        raw.as_bytes()
 +    );
-+    assert!(
-+        View::Journal
-+            .apply(format!("{raw}-- Boot changed --\n").as_bytes())
-+            .is_none()
-+    );
++    assert!(group(JOURNAL, format!("{raw}-- Boot changed --\n").as_bytes()).is_none());
 +}
 +
 +#[test]
-+fn only_specific_command_shapes_can_choose_a_view() {
-+    for command in [
-+        &["gh", "api", "graphql"][..],
-+        &["gh", "api", "repos/a/b", "-X", "POST"],
-+        &["gh", "api", "repos/a/b", "--paginate"],
-+        &["gh", "pr", "checks", "0"],
-+        &["gh", "run", "view", "3", "--log", "--exit-status"],
-+        &["go", "test", "-json", "./..."],
-+        &["journalctl", "--no-pager", "-f"],
-+        &["rg", "--files", "--hidden"],
-+        &["find", ".", "-exec", "echo"],
-+        &["git", "status", "--porcelain"],
-+        &["git", "diff", "--check"],
-+    ] {
-+        assert!(select(command[0], &command[1..]).is_none(), "{command:?}");
-+    }
++fn view_configuration_rejects_invalid_settings() {
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 101,
++            operation: OperationDef::GroupPaths,
++        }
++        .compile()
++        .is_err()
++    );
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 5,
++            operation: OperationDef::GroupPrefixes {
++                pattern: "^without-capture".into()
++            },
++        }
++        .compile()
++        .is_err()
++    );
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 5,
++            operation: OperationDef::DirectoryPrefix { argument: 0 },
++        }
++        .compile()
++        .is_err()
++    );
 +}

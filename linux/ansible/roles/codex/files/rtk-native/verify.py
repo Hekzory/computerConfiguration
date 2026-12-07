@@ -74,6 +74,26 @@ def payload(argv):
     return GIT_PATHS
 
 
+PROJECT_RULE = """schema_version = 1
+
+[filters.reconfigurable]
+match_command = '^fixture-view inspect$'
+
+[filters.reconfigurable.view]
+min_savings_percent = 0
+
+[filters.reconfigurable.view.operation]
+kind = "strip-exact-lines"
+lines = ["decorative first line"]
+
+[[tests.reconfigurable]]
+name = "drop the configured whole line"
+input = "decorative first line\\nimportant detail\\n"
+expected = "important detail"
+
+"""
+
+
 def main():
     policy = json.loads((FILES / "rtk-allowlist.json").read_text())
     with tempfile.TemporaryDirectory() as temporary:
@@ -100,6 +120,18 @@ def main():
             stderr.write_bytes(warning)
             return run("view", "--", tools / argv[0], *argv[1:], RTK_TEST_STATUS=status, **extra)
 
+        if os.environ.get("RTK_TEST_SYSTEM_FILTERS") != "1":
+            config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
+            config.parent.mkdir(parents=True)
+            config.write_bytes(Path(__file__).with_name("filters.toml").read_bytes())
+            assert run("trust", "--yes").returncode == 0
+
+        for argv in (
+            ["gh", "api", "GraphQL"], ["gh", "api", "repos/a/b", "-X", "POST"],
+            ["go", "test", "-json", "./..."], ["journalctl", "--no-pager", "-f"],
+            ["rg", "--files", "missing"], ["git", "status", "--porcelain"],
+        ):
+            assert run("hook", "view-key", "--", *argv).returncode == 1, argv
         for key in policy:
             argv = EXAMPLES.get(key, key).split()
             tool = tools / argv[0]
@@ -126,6 +158,30 @@ def main():
         oversized = b"x" * (2 * 1024 * 1024 + 8)
         view = invoke(["git", "status"], oversized, b"y" * 100_000)
         assert (view.returncode, view.stdout, view.stderr) == (0, oversized, b"y" * 100_000)
+        no_toml = invoke(["git", "status"], GIT_STATUS, RTK_NO_TOML="1")
+        assert (no_toml.returncode, no_toml.stdout) == (0, GIT_STATUS)
+
+        # The same binary can pick a new rule and new parameters from normal
+        # project-local TOML. An edited file needs fresh trust.
+        fixture_tool = tools / "fixture-view"
+        fixture_tool.write_text(TOOL)
+        fixture_tool.chmod(0o700)
+        project = root / ".rtk/filters.toml"
+        project.parent.mkdir()
+        project.write_text(PROJECT_RULE)
+        raw = b"decorative first line\ndecorative second line\nimportant detail\n"
+        assert invoke(["fixture-view", "inspect"], raw).stdout == raw
+        assert run("trust", "--yes").returncode == 0
+        verified = run("verify", "--filter", "reconfigurable")
+        assert verified.returncode == 0 and b"1/1 tests passed" in verified.stdout, verified
+        assert run("hook", "view-key", "--", "fixture-view", "inspect").stdout == b"reconfigurable\n"
+        assert invoke(["fixture-view", "inspect"], raw).stdout == b"decorative second line\nimportant detail\n"
+        ordinary = run(fixture_tool, "inspect", RTK_TEST_STATUS="0")
+        assert ordinary.returncode == 0 and ordinary.stdout == b"decorative second line\nimportant detail\n"
+        project.write_text(PROJECT_RULE.replace('lines = ["decorative first line"]', 'lines = ["decorative second line"]'))
+        assert invoke(["fixture-view", "inspect"], raw).stdout == raw
+        assert run("trust", "--yes").returncode == 0
+        assert invoke(["fixture-view", "inspect"], raw).stdout == b"decorative first line\nimportant detail\n"
         print(f"{len(policy)} native command forms tracked in rtk gain. Saved {gain['total_saved']} estimated tokens.")
 
 
