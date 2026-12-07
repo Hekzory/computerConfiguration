@@ -69,17 +69,16 @@ the escalation to the reviewer. Other eligible escalations in that session
 also use Auto-review.
 
 The role deploys root-owned `/etc/codex/requirements.toml` for direct shell
-commands. Publishing Git refs, changing PRs and releases, CI run changes,
-workflow changes, and some destructive local Git operations prompt the
-session reviewer even inside the sandbox. GitHub API writes use the same
-prompt when invoked as `gh api --method METHOD endpoint`. `gh repo delete`
-is blocked.
+commands. Publishing Git refs, changing PRs and releases, deleting CI runs,
+running or changing workflows, and some destructive local Git operations require
+a fresh human decision even during Auto-review. GitHub API writes use the same
+checkpoint when invoked as `gh api --method METHOD endpoint`. `gh run rerun`
+and `gh run cancel` prompt the session reviewer. `gh repo delete` is blocked.
 
-The human checkpoints temporarily use `prompt` until Linux ChatGPT Desktop
-supports `requiredHumanApproval`. With the default `user` reviewer, Desktop
-can show a normal manual approval dialog. In an Auto-review session these
-requests go to the automatic reviewer.
-See [managed human command checkpoints](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/README.md#managed-human-command-checkpoints).
+App-server clients need `requiredHumanApproval` to receive these checkpoints.
+Linux ChatGPT Desktop `26.1201.41126` advertises this capability. A matching
+command is rejected when the client lacks it.
+See [managed human command checkpoints](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/README.md#managed-human-command-checkpoints).
 
 Run these commands directly with the working directory supplied by the shell
 tool. Prefix rules check the command and argument order. Commands embedded in

@@ -1,12 +1,9 @@
 # Managed by computerConfiguration: Codex command requirements
 
-# Temporarily use prompt for the human checkpoints below. Restore prompt-user
-# when Linux ChatGPT Desktop supports requiredHumanApproval.
-
 [[rules.prefix_rules]]
 pattern = [{ token = "git" }, { token = "push" }]
-decision = "prompt"
-justification = "Review Git refs before publishing."
+decision = "prompt-user"
+justification = "Publishing Git refs requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [
@@ -14,38 +11,38 @@ pattern = [
     { token = "pr" },
     { any_of = ["create", "edit", "merge", "comment", "close", "reopen", "ready", "review", "lock", "unlock", "revert", "update-branch"] },
 ]
-decision = "prompt"
-justification = "Review the proposed pull request change."
+decision = "prompt-user"
+justification = "Changing a pull request requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "gh" }, { token = "run" }, { token = "delete" }]
-decision = "prompt"
-justification = "Review the CI run before deleting it."
+decision = "prompt-user"
+justification = "Deleting a CI run requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "gh" }, { token = "workflow" }, { any_of = ["run", "enable", "disable"] }]
-decision = "prompt"
-justification = "Review the workflow before running or changing it."
+decision = "prompt-user"
+justification = "Running or changing a workflow requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "gh" }, { token = "release" }, { any_of = ["create", "edit", "upload", "delete", "delete-asset"] }]
-decision = "prompt"
-justification = "Review the proposed release change."
+decision = "prompt-user"
+justification = "Changing a release requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "gh" }, { token = "api" }, { any_of = ["--method", "-X"] }, { any_of = ["POST", "PUT", "PATCH", "DELETE"] }]
-decision = "prompt"
-justification = "Review the GitHub API write."
+decision = "prompt-user"
+justification = "Writing through the GitHub API requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "git" }, { token = "reset" }, { token = "--hard" }]
-decision = "prompt"
-justification = "Review the changes that Git will discard."
+decision = "prompt-user"
+justification = "Discarding Git changes requires human approval."
 
 [[rules.prefix_rules]]
 pattern = [{ token = "git" }, { token = "worktree" }, { token = "remove" }]
-decision = "prompt"
-justification = "Review the working tree before removing it."
+decision = "prompt-user"
+justification = "Removing a working tree requires human approval."
 
 # CI reruns and cancellation use the session reviewer.
 

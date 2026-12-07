@@ -19,9 +19,11 @@ The role installs the Jira stdio MCP and its drafting skill together. Its
 locked Python environment is synchronized with uv on each corporate run.
 Codex allows the listed Jira reads with `approve` and requests approval for each
 write tool with `prompt`. New tools default to `prompt`. Previews use the same
-policy as the write tool that provides them. Confluence, VK Workspace and docs
-search keep their existing tool policies. Other MCP servers, desktop-generated state, credentials and
-`hooks.state` are outside this role's ownership.
+policy as the write tool that provides them. The docs.vk.team policy enables
+`list-repos` and `search-docs` with `approve`, so both reads run without a prompt.
+The role also configures the Confluence and VK Workspace tool policies. Other
+MCP servers, desktop-generated state, credentials and `hooks.state` are outside
+this role's ownership.
 
 The role deploys portable adapters, the `docs-researcher` instructions and two
 hook handlers. Hook installation merges with personal handlers instead of
