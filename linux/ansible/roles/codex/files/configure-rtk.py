@@ -87,6 +87,34 @@ def register_gate(path, command, legacy_command):
     if document == json.loads(original or "{}"):
         return False
 
+    write_json(path, original, document)
+    return True
+
+
+LEGACY_ALLOWLIST = [
+    "git status",
+    "git ls-tree -r --name-only HEAD",
+    "gh pr checks <number>",
+    "rg --files <directory>",
+]
+
+
+def configure_allowlist(path, defaults):
+    # Existing edited rules, including a deliberate empty list, belong to the user.
+    if path.is_symlink():
+        return False
+    original = read_config(path)
+    if path.exists():
+        try:
+            if json.loads(original) != LEGACY_ALLOWLIST:
+                return False
+        except ValueError:
+            return False
+    write_json(path, original, json.loads(defaults.read_text()))
+    return True
+
+
+def write_json(path, original, document):
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False,
     ) as stream:
@@ -95,11 +123,10 @@ def register_gate(path, command, legacy_command):
         stream.write("\n")
     try:
         if read_config(path) != original:
-            raise ValueError("Codex hooks changed during update; retry")
+            raise ValueError(f"{path.name} changed during update; retry")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-    return True
 
 
 def configure_codex(home, hooks_file, command, history):
@@ -195,6 +222,9 @@ def main():
         "/usr/bin/python3", str(home / ".codex/hooks/pretool-rtk.py"), str(home / ".local/bin/rtk"),
     ])
     try:
+        allowlist_changed = configure_allowlist(
+            home / ".codex/hooks/rtk-allowlist.json", Path(__file__).with_name("rtk-allowlist.json"),
+        )
         history_changed, history = configure_history(home)
         gate_changed = register_gate(hooks_file, command, legacy)
         if Path("/usr/bin/codex").is_file():
@@ -203,7 +233,7 @@ def main():
             config_changed = configure_roots_offline(home / ".codex/config.toml", history)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, queue.Empty) as err:
         sys.exit(f"Codex RTK setup failed ({type(err).__name__}): {err}")
-    print("updated" if history_changed or gate_changed or config_changed else "unchanged")
+    print("updated" if allowlist_changed or history_changed or gate_changed or config_changed else "unchanged")
 
 
 if __name__ == "__main__":

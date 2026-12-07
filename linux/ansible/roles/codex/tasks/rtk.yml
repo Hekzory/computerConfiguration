@@ -35,6 +35,16 @@
     - .codex/hooks/gate
     - .config/rtk
 
+- name: Codex - install the conservative RTK output views
+  ansible.builtin.copy:
+    src: rtk_views.py
+    dest: "{{ user_home }}/.codex/hooks/rtk_views.py"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+    validate: >-
+      /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
 - name: Codex - install the RTK command gate
   ansible.builtin.copy:
     src: pretool-rtk.py
@@ -54,17 +64,23 @@
     mode: '0750'
     validate: /usr/bin/bash -n %s
 
-- name: Codex - seed editable RTK rules
+- name: Codex - seed editable RTK TOML rules
   ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ user_home }}/{{ item.dest }}"
+    src: rtk-filters.toml
+    dest: "{{ user_home }}/.config/rtk/filters.toml"
     owner: "{{ the_user }}"
     group: "{{ the_user }}"
     mode: '0600'
     force: false
-  loop:
-    - { src: rtk-allowlist.json, dest: .codex/hooks/rtk-allowlist.json }
-    - { src: rtk-filters.toml, dest: .config/rtk/filters.toml }
+
+- name: Codex - install default RTK allowlist
+  ansible.builtin.copy:
+    src: rtk-allowlist.json
+    dest: /etc/codex/rtk-allowlist.json
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/bin/python3 -m json.tool %s
 
 - name: Codex - install the RTK configuration editor
   ansible.builtin.copy:

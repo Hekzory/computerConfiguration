@@ -28,6 +28,8 @@ class Gate(unittest.TestCase):
         self.root = Path(temporary.name)
         self.script = self.root / "pretool-rtk.py"
         self.script.write_bytes((FILES / self.script.name).read_bytes())
+        self.runner = self.root / "rtk_views.py"
+        shutil.copyfile(FILES / self.runner.name, self.runner)
         self.policy = self.root / "rtk-allowlist.json"
         self.policy.write_bytes((FILES / self.policy.name).read_bytes())
         self.binary = self.root / "rtk"
@@ -44,12 +46,12 @@ class Gate(unittest.TestCase):
         (self.project / "src").mkdir()
         (self.project / "file").touch()
 
-    def invoke(self, command, *, tool="Bash", replacement=None):
+    def invoke(self, command, *, tool="Bash", replacement=None, raw=False, **tool_input):
         data = {
             "cwd": str(self.project),
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
-            "tool_input": {"command": command, "description": "Fixture"},
+            "tool_input": {"command": command, "description": "Fixture", **tool_input},
         }
         env = os.environ.copy()
         if replacement is not None:
@@ -65,31 +67,110 @@ class Gate(unittest.TestCase):
         self.assertEqual(output["hookEventName"], "PreToolUse")
         self.assertEqual(output["permissionDecision"], "allow")
         self.assertEqual(output["updatedInput"]["description"], "Fixture")
-        return shlex.split(output["updatedInput"]["command"])
+        updated = output["updatedInput"]["command"]
+        return updated if raw else shlex.split(updated)
 
-    def test_default_shapes(self):
-        for command in ("git status", "git ls-tree -r --name-only HEAD", "gh pr checks 123",
-                        "rg --files src", "rg --files ."):
+    def test_every_default_rule_routes_to_the_conservative_view(self):
+        examples = {
+            "gh pr checks <number>": "gh pr checks 123",
+            "gh run view <number> --log": "gh run view 123 --log",
+            "gh run view <number> --log-failed": "gh run view 123 --log-failed",
+            "rg --files <directory>": "rg --files src",
+            "rg -l <word> <directory>": "rg -l word src",
+            "rg -n <word> <directory>": "rg -n word src",
+            "grep -Rn <word> <directory>": "grep -Rn word src",
+            "find <directory> -type f": "find src -type f",
+            "gh api <endpoint>": "gh api repos/owner/project",
+            "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
+            "glab api <endpoint>": "glab api projects/123",
+            "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
+        }
+        bin_dir = self.root / "fixture-bin"
+        bin_dir.mkdir()
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RTK_DISABLED": "0"}
+        for policy in json.loads(self.policy.read_text()):
+            command = examples.get(policy, policy)
+            program, *args = command.split()
+            tool_path = bin_dir / program
+            tool_path.write_text("#!/usr/bin/env python3\nimport sys, json\nprint(json.dumps(sys.argv[1:]))\n")
+            tool_path.chmod(0o700)
             with self.subTest(command=command):
-                self.assertEqual(self.invoke(command), [str(self.binary), *command.split()])
+                updated = self.invoke(command, raw=True)
+                self.assertIn(str(self.runner), shlex.split(updated))
+                executed = subprocess.run(
+                    ["bash", "-c", updated], cwd=self.project, env=env,
+                    capture_output=True, check=True, timeout=5,
+                )
+                self.assertEqual(json.loads(executed.stdout), args)
+                self.assertEqual(executed.stderr, b"")
+        self.assertIn(str(self.runner), self.invoke("rg --files ."))
+
+    def test_edited_policy_remains_an_allowlist(self):
+        self.policy.write_text('["git status"]')
+        self.assertIn(str(self.runner), self.invoke("git status"))
+        self.assertIsNone(self.invoke("gh pr checks 123"))
+        self.assertIsNone(self.invoke("gh run view 123 --log"))
+
+    def test_workdir_and_tty(self):
+        directory = self.root / "other"
+        directory.mkdir()
+        self.assertIsNone(self.invoke("rg --files src", workdir=str(directory)))
+        (directory / "src").mkdir()
+        self.assertIn(str(self.runner), self.invoke("rg --files src", workdir=str(directory)))
+        self.assertIsNone(self.invoke("git status", tty=True))
+
+    def test_shell_resolves_functions_and_hashed_executables(self):
+        command = self.invoke("git status", raw=True)
+        for setup, output, status in (
+            ("git() { printf 'local function'; return 7; }", b"local function", 7),
+            ("shopt -s expand_aliases\nalias git='printf alias'", b"alias", 0),
+        ):
+            with self.subTest(setup=setup):
+                result = subprocess.run(["bash", "-c", setup + "\n" + command],
+                                        capture_output=True, check=False, timeout=5)
+                self.assertEqual((result.stdout, result.returncode), (output, status))
+
+        tool = self.root / "test binary"
+        tool.write_text("#!/bin/sh\nprintf '%s' \"$1\"\n")
+        tool.chmod(0o700)
+        result = subprocess.run(
+            ["bash", "-c", f"hash -p {shlex.quote(str(tool))} git\n{command}"],
+            capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(result.stdout, b"status")
 
     def test_unapproved_or_unsafe_rewrites_leave_the_command_alone(self):
         for command in ("git push", "git status --porcelain", "git ls-tree -r --name-only main",
                         "gh pr checks 0", "gh pr checks 123 --json name", "rg --files",
                         "rg --files src other", "rg --files file", "rg --files absent",
-                        "rg --files --hidden", "rg --files src | head", "gh pr checks 123 && true"):
+                        "rg --files --hidden", "rg --files src | head", "gh pr checks 123 && true",
+                        "rg -n 'two words' src", "grep -Rn word --", "find src -exec echo {}",
+                        "gh api graphql", "gh api /graphql", "gh api repos/example -X POST",
+                        "gh api repos/example --paginate", "gh api repos/example --include",
+                        "gh api repos/example --jq .", "glab api projects/123 --paginate --slurp",
+                        "gh run view 123 --log --exit-status", "gh run watch 123",
+                        "go test -json ./...", "go test -v", "journalctl --no-pager -f",
+                        "journalctl --no-pager -n 0", "RTK_DISABLED=1 git status"):
             with self.subTest(command=command):
                 self.assertIsNone(self.invoke(command))
         self.assertIsNone(self.invoke("git status", tool="Read"))
-        self.assertIsNone(self.invoke("git status", replacement="rtk git status && true"))
         self.binary.unlink()
+        self.assertIsNone(self.invoke("git status"))
+
+    def test_explicit_stock_rule_checks_the_rewrite(self):
+        self.policy.write_text('["git diff --stat"]')
+        self.assertEqual(self.invoke("git diff --stat"), [str(self.binary), "git", "diff", "--stat"])
+        self.assertIsNone(self.invoke("git diff --stat", replacement="rtk git diff --stat && true"))
+
+    def test_missing_view_helper_leaves_the_command_alone(self):
+        self.runner.unlink()
         self.assertIsNone(self.invoke("git status"))
 
     def test_custom_rule_uses_absolute_tool_path_and_requires_an_exact_match(self):
         tool = self.root / "git"
         tool.write_text("#!/bin/sh\nexit 0\n")
         tool.chmod(0o700)
-        self.policy.write_text(json.dumps([{"command": "git status", "executable": str(tool)}]))
+        self.policy.write_text(json.dumps(["git status", {"command": "git status", "executable": str(tool)}]))
         self.assertEqual(self.invoke("git status"), [str(self.binary), str(tool), "status"])
         self.assertIsNone(self.invoke("git status --short"))
         self.assertIsNone(self.invoke("git status && true"))
@@ -100,7 +181,7 @@ class Gate(unittest.TestCase):
         hooks = self.root / ".codex/hooks"
         gate = hooks / "gate/rtk"
         gate.parent.mkdir(parents=True)
-        for source in (self.script, self.policy):
+        for source in (self.script, self.policy, self.runner):
             shutil.copyfile(source, hooks / source.name)
         shutil.copyfile(FILES / "rtk-gate.sh", gate)
         gate.chmod(0o700)
@@ -115,7 +196,7 @@ class Gate(unittest.TestCase):
             check=True, timeout=5,
         )
         output = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(shlex.split(output["command"]), [str(binary), "git", "status"])
+        self.assertIn(str(hooks / self.runner.name), shlex.split(output["command"]))
 
     def test_invalid_policy_fails_open(self):
         self.policy.write_text("{ broken")
@@ -127,6 +208,26 @@ class Configuration(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
+
+    def test_allowlist_is_seeded_and_legacy_default_is_upgraded(self):
+        path = self.home / "rtk-allowlist.json"
+        defaults = FILES / path.name
+        self.assertTrue(configure.configure_allowlist(path, defaults))
+        self.assertEqual(path.read_bytes(), defaults.read_bytes())
+        self.assertFalse(configure.configure_allowlist(path, defaults))
+        path.write_text(json.dumps(configure.LEGACY_ALLOWLIST))
+        self.assertTrue(configure.configure_allowlist(path, defaults))
+        self.assertEqual(path.read_bytes(), defaults.read_bytes())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_allowlist_preserves_user_choices(self):
+        path = self.home / "rtk-allowlist.json"
+        for value in ("[]", "{ malformed", '["git status"]',
+                      '[{"command":"git status","executable":"/usr/bin/git"}]'):
+            with self.subTest(value=value):
+                path.write_text(value)
+                self.assertFalse(configure.configure_allowlist(path, FILES / path.name))
+                self.assertEqual(path.read_text(), value)
 
     def test_migrates_history_once_and_keeps_user_toml(self):
         config = self.home / ".config/rtk/config.toml"
