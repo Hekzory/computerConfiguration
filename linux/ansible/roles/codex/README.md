@@ -165,9 +165,11 @@ denial, so these checks must not be mistaken for a sandbox.
 ## RTK output filtering
 
 On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
-release in `~/.local/bin/rtk` and registers a user hook. If the CLI is present,
-the role trusts that hook through Codex's app server. The default allowlist
-enables these views of standalone Bash commands.
+build from this repository's releases in `~/.local/bin/rtk` and registers a
+user hook. The build applies the native view patch to pinned upstream RTK
+OSS sources. The role trusts the hook through Codex's app server when the
+Codex CLI is installed. The default allowlist enables these views of
+standalone Bash commands.
 
 | Commands | Output change |
 | --- | --- |
@@ -204,12 +206,22 @@ allowlist object has priority over the shipped view for that exact command.
 The absolute tool path selects RTK's TOML filter dispatcher. Re-run
 `rtk trust` after editing a filter.
 
-`rtk gain` recognizes the hook and `rtk gain --history` includes commands
-filtered by RTK itself. The shipped views run beside RTK, so their savings
-are outside those totals. The role adds `~/.local/share/rtk/history` to the
-Codex sandbox write roots, imports the default SQLite history on the first
-run, and preserves a separately configured database path. Start a new Codex
-session for the updated write roots.
+`rtk gain` recognizes the hook and includes savings from the native views,
+stock filters, and trusted TOML filters. The role adds
+`~/.local/share/rtk/history` to the Codex sandbox write roots, imports the
+default SQLite history on the first run, and preserves a separately configured
+database path. Start a new Codex session for the updated write roots.
+
+The hook resolves approved commands to `rtk view -- <program> <args>`.
+The same RTK binary identifies the approved command shape and filters the
+result. The role replaces the managed Python output helper from the previous
+version. Edited allowlists and custom TOML rules continue to work.
+
+The **Codex RTK binaries** workflow builds and tests both Linux musl targets
+from the checksum-pinned source and Cargo lockfile. For a new build, publish
+the two archives from the successful workflow run under a new
+`codex-rtk-v<upstream>-<revision>` release tag. Update the tag and both archive
+SHA-256 values in `defaults/main.yml` to deploy that release.
 
 ## Desktop browser connection
 

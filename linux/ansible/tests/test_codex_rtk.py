@@ -21,6 +21,22 @@ configure = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(configure)
 
 
+EXAMPLES = {
+    "gh pr checks <number>": "gh pr checks 123",
+    "gh run view <number> --log": "gh run view 123 --log",
+    "gh run view <number> --log-failed": "gh run view 123 --log-failed",
+    "rg --files <directory>": "rg --files src",
+    "rg -l <word> <directory>": "rg -l word src",
+    "rg -n <word> <directory>": "rg -n word src",
+    "grep -Rn <word> <directory>": "grep -Rn word src",
+    "find <directory> -type f": "find src -type f",
+    "gh api <endpoint>": "gh api repos/owner/project",
+    "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
+    "glab api <endpoint>": "glab api projects/123",
+    "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
+}
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -28,17 +44,30 @@ class Gate(unittest.TestCase):
         self.root = Path(temporary.name)
         self.script = self.root / "pretool-rtk.py"
         self.script.write_bytes((FILES / self.script.name).read_bytes())
-        self.runner = self.root / "rtk_views.py"
-        shutil.copyfile(FILES / self.runner.name, self.runner)
         self.policy = self.root / "rtk-allowlist.json"
         self.policy.write_bytes((FILES / self.policy.name).read_bytes())
         self.binary = self.root / "rtk"
+        rules = json.loads(self.policy.read_text())
+        keys = {EXAMPLES.get(key, key): key for key in rules}
+        keys["rg --files ."] = "rg --files <directory>"
         self.binary.write_text(
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
-            "assert sys.argv[1:5] == ['hook', 'check', '--agent', 'codex']\n"
-            "assert sys.argv[5] == '--'\n"
-            "print(os.environ.get('FIXTURE_REWRITE', 'rtk ' + sys.argv[6]))\n"
+            "from pathlib import Path\n"
+            f"keys = {keys!r}\n"
+            "if sys.argv[1:4] == ['hook', 'view-key', '--']:\n"
+            "    if os.environ.get('FIXTURE_LEGACY_RTK') == '1': sys.exit(2)\n"
+            "    args = sys.argv[4:]\n"
+            "    key = keys.get(' '.join(args))\n"
+            "    if key is None: sys.exit(1)\n"
+            "    if '<directory>' in key and not Path('src' if 'src' in args else '.').is_dir(): sys.exit(1)\n"
+            "    print(key)\n"
+            "elif sys.argv[1:3] == ['view', '--']:\n"
+            "    os.execv(sys.argv[3], sys.argv[3:])\n"
+            "else:\n"
+            "    assert sys.argv[1:5] == ['hook', 'check', '--agent', 'codex']\n"
+            "    assert sys.argv[5] == '--'\n"
+            "    print(os.environ.get('FIXTURE_REWRITE', 'rtk ' + sys.argv[6]))\n"
         )
         self.binary.chmod(0o700)
         self.project = self.root / "project"
@@ -46,7 +75,7 @@ class Gate(unittest.TestCase):
         (self.project / "src").mkdir()
         (self.project / "file").touch()
 
-    def invoke(self, command, *, tool="Bash", replacement=None, raw=False, **tool_input):
+    def invoke(self, command, *, tool="Bash", replacement=None, raw=False, legacy=False, **tool_input):
         data = {
             "cwd": str(self.project),
             "hook_event_name": "PreToolUse",
@@ -54,6 +83,8 @@ class Gate(unittest.TestCase):
             "tool_input": {"command": command, "description": "Fixture", **tool_input},
         }
         env = os.environ.copy()
+        if legacy:
+            env["FIXTURE_LEGACY_RTK"] = "1"
         if replacement is not None:
             env["FIXTURE_REWRITE"] = replacement
         result = subprocess.run(
@@ -71,43 +102,30 @@ class Gate(unittest.TestCase):
         return updated if raw else shlex.split(updated)
 
     def test_every_default_rule_routes_to_the_conservative_view(self):
-        examples = {
-            "gh pr checks <number>": "gh pr checks 123",
-            "gh run view <number> --log": "gh run view 123 --log",
-            "gh run view <number> --log-failed": "gh run view 123 --log-failed",
-            "rg --files <directory>": "rg --files src",
-            "rg -l <word> <directory>": "rg -l word src",
-            "rg -n <word> <directory>": "rg -n word src",
-            "grep -Rn <word> <directory>": "grep -Rn word src",
-            "find <directory> -type f": "find src -type f",
-            "gh api <endpoint>": "gh api repos/owner/project",
-            "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
-            "glab api <endpoint>": "glab api projects/123",
-            "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
-        }
         bin_dir = self.root / "fixture-bin"
         bin_dir.mkdir()
         env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RTK_DISABLED": "0"}
         for policy in json.loads(self.policy.read_text()):
-            command = examples.get(policy, policy)
+            command = EXAMPLES.get(policy, policy)
             program, *args = command.split()
             tool_path = bin_dir / program
             tool_path.write_text("#!/usr/bin/env python3\nimport sys, json\nprint(json.dumps(sys.argv[1:]))\n")
             tool_path.chmod(0o700)
             with self.subTest(command=command):
                 updated = self.invoke(command, raw=True)
-                self.assertIn(str(self.runner), shlex.split(updated))
+                self.assertIn(str(self.binary), shlex.split(updated))
+                self.assertIn("view", shlex.split(updated))
                 executed = subprocess.run(
                     ["bash", "-c", updated], cwd=self.project, env=env,
                     capture_output=True, check=True, timeout=5,
                 )
                 self.assertEqual(json.loads(executed.stdout), args)
                 self.assertEqual(executed.stderr, b"")
-        self.assertIn(str(self.runner), self.invoke("rg --files ."))
+        self.assertIn("view", self.invoke("rg --files ."))
 
     def test_edited_policy_remains_an_allowlist(self):
         self.policy.write_text('["git status"]')
-        self.assertIn(str(self.runner), self.invoke("git status"))
+        self.assertIn("view", self.invoke("git status"))
         self.assertIsNone(self.invoke("gh pr checks 123"))
         self.assertIsNone(self.invoke("gh run view 123 --log"))
 
@@ -116,7 +134,7 @@ class Gate(unittest.TestCase):
         directory.mkdir()
         self.assertIsNone(self.invoke("rg --files src", workdir=str(directory)))
         (directory / "src").mkdir()
-        self.assertIn(str(self.runner), self.invoke("rg --files src", workdir=str(directory)))
+        self.assertIn("view", self.invoke("rg --files src", workdir=str(directory)))
         self.assertIsNone(self.invoke("git status", tty=True))
 
     def test_shell_resolves_functions_and_hashed_executables(self):
@@ -162,9 +180,8 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.invoke("git diff --stat"), [str(self.binary), "git", "diff", "--stat"])
         self.assertIsNone(self.invoke("git diff --stat", replacement="rtk git diff --stat && true"))
 
-    def test_missing_view_helper_leaves_the_command_alone(self):
-        self.runner.unlink()
-        self.assertIsNone(self.invoke("git status"))
+    def test_stock_rtk_does_not_fall_back_to_its_builtin_filter(self):
+        self.assertIsNone(self.invoke("git status", legacy=True))
 
     def test_custom_rule_uses_absolute_tool_path_and_requires_an_exact_match(self):
         tool = self.root / "git"
@@ -181,7 +198,7 @@ class Gate(unittest.TestCase):
         hooks = self.root / ".codex/hooks"
         gate = hooks / "gate/rtk"
         gate.parent.mkdir(parents=True)
-        for source in (self.script, self.policy, self.runner):
+        for source in (self.script, self.policy):
             shutil.copyfile(source, hooks / source.name)
         shutil.copyfile(FILES / "rtk-gate.sh", gate)
         gate.chmod(0o700)
@@ -189,14 +206,15 @@ class Gate(unittest.TestCase):
         binary.parent.mkdir(parents=True)
         shutil.copyfile(self.binary, binary)
         binary.chmod(0o700)
-        event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(self.project),
                  "tool_input": {"command": "git status"}}
         result = subprocess.run(
             [gate, "hook", "codex"], input=json.dumps(event), text=True, capture_output=True,
             check=True, timeout=5,
         )
         output = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-        self.assertIn(str(hooks / self.runner.name), shlex.split(output["command"]))
+        self.assertIn(str(binary), shlex.split(output["command"]))
+        self.assertIn("view", shlex.split(output["command"]))
 
     def test_invalid_policy_fails_open(self):
         self.policy.write_text("{ broken")

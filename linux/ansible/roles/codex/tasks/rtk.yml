@@ -1,8 +1,9 @@
-- name: Codex - download the pinned RTK OSS release
+- name: Codex - download the pinned native RTK OSS build
   ansible.builtin.get_url:
     url: >-
-      https://github.com/rtk-ai/rtk/releases/download/v{{ codex_rtk_version }}/rtk-oss-{{ ansible_facts['architecture'] }}-unknown-linux-musl.tar.gz
-    dest: "/var/cache/codex-rtk-{{ codex_rtk_version }}-{{ ansible_facts['architecture'] }}.tar.gz"
+      {{ 'https://github.com/Hekzory/computerConfiguration/releases/download/'
+         ~ codex_rtk_release ~ '/rtk-oss-' ~ ansible_facts['architecture'] ~ '-unknown-linux-musl.tar.gz' }}
+    dest: "/var/cache/{{ codex_rtk_release }}-{{ ansible_facts['architecture'] }}.tar.gz"
     checksum: "sha256:{{ codex_rtk_checksums[ansible_facts['architecture']] }}"
     owner: root
     group: root
@@ -35,16 +36,6 @@
     - .codex/hooks/gate
     - .config/rtk
 
-- name: Codex - install the conservative RTK output views
-  ansible.builtin.copy:
-    src: rtk_views.py
-    dest: "{{ user_home }}/.codex/hooks/rtk_views.py"
-    owner: "{{ the_user }}"
-    group: "{{ the_user }}"
-    mode: '0600'
-    validate: >-
-      /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
-
 - name: Codex - install the RTK command gate
   ansible.builtin.copy:
     src: pretool-rtk.py
@@ -54,6 +45,18 @@
     mode: '0600'
     validate: >-
       /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
+- name: Codex - inspect the retired RTK output helper
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.codex/hooks/rtk_views.py"
+    checksum_algorithm: sha256
+  register: codex_rtk_old_helper
+
+- name: Codex - remove the previous managed RTK output helper
+  ansible.builtin.file:
+    path: "{{ user_home }}/.codex/hooks/rtk_views.py"
+    state: absent
+  when: codex_rtk_old_helper.stat.checksum | default('') == '924262669bb332d5de87a8cdba2d5eef61c10b470ba702ee35f2ec1598f7b7d9'
 
 - name: Codex - install the RTK-compatible hook entry point
   ansible.builtin.copy:
