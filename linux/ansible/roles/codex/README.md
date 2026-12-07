@@ -19,7 +19,7 @@ interactive launches also use a PTY relay to supply terminal pixel dimensions
 and track resizes for Windows Terminal's Sixel previews. Native Linux skips this
 terminal setup entirely. Both paths use only Python's standard library.
 
-The role deploys root-owned `/etc/codex/config.toml` and three scripts under
+The role deploys root-owned `/etc/codex/config.toml` and scripts under
 `/etc/codex/hooks/`. It enables lifecycle hooks and the native footer's model with
 reasoning level, used context percentage, context window size and current directory.
 The main model remains a user choice. Main and planning reasoning default to
@@ -123,6 +123,20 @@ The denial asks the agent to retry without attribution. Ordinary messages about
 Codex or the OpenAI API are allowed. As with the existing Claude guard, this is a
 workflow check, not a security boundary: file-sourced messages, Git aliases and
 arbitrary scripts aren't inspected. It doesn't modify Git's global hook settings.
+
+For Git 2.54+, the role also installs named `pre-commit` hooks through a system
+Git config include. The hooks run when Codex sets `CODEX_COMMIT_CHECKS=1` in its
+tool environment and coexist with repository hooks. Git supplies the pending
+index, including for `git commit -a` and commits with explicit paths.
+
+- Gitleaks scans staged changes with full redaction. Leaks, whitespace errors
+  and conflict markers reported by `git diff --cached --check` block the commit.
+- Changes to `pyproject.toml`, `uv.lock`, uv config, Python version pins,
+  `setup.py`, `setup.cfg` or `requirements*.{txt,in}` trigger a lock check for
+  the affected projects. `uv lock --check` runs in a temporary checkout of the
+  index with builds and Python downloads disabled. Failures are warnings.
+- ShellCheck reads staged shell scripts by extension or shebang, including
+  extensionless Bash scripts. Diagnostics block the commit.
 
 The SSH-to-fish guard is copied unchanged from
 `files/ssh-fish-guard.py`. Its deployed copy is independent of
