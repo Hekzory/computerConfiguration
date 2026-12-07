@@ -77,7 +77,8 @@ class Corporate(unittest.TestCase):
         for name, server in policy['mcp_servers'].items():
             self.assertEqual(set(server['enabled_tools']), expected[name])
             self.assertEqual(server['default_tools_approval_mode'], 'prompt')
-            self.assertEqual(server['tools'], {tool: {'approval_mode': 'auto'} for tool in expected[name]})
+            mode = 'approve' if name == 'docs-vk-team' else 'auto'
+            self.assertEqual(server['tools'], {tool: {'approval_mode': mode} for tool in expected[name]})
             self.assertFalse(set(server['disabled_tools']) & expected[name])
 
     def test_hook_merge_check_mode_idempotence_and_symlink(self):
