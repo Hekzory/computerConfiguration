@@ -57,5 +57,5 @@ codex_otel_token_paths:
 # Pin the native OSS build and its CI-produced archives.
 codex_rtk_release: codex-rtk-v1.3.0-2
 codex_rtk_checksums:
-  x86_64: 9d05d549932d4d104d0e376ccf55e4b8df903a741f52a5c028519e26ef60ed58
-  aarch64: 5b0497e6aa730864d66256aee84030fb533f82decb13ed041eaf4fa0c080ad0c
+  x86_64: 56d1d57a529a3928cdbfc8f50143b087cd82c5e89a44c55135b9bb674e9169a8
+  aarch64: b2918abf5557d136f9c925368e057160239ae2874d29ae4bfb61a17f4c6af0c5
