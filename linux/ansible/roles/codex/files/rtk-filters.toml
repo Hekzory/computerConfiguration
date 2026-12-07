@@ -1,0 +1,16 @@
+schema_version = 1
+
+# Review the rule, then run rtk trust to opt in.
+# rtk verify reads inline tests from trusted project-local .rtk/filters.toml.
+# In ~/.codex/hooks/rtk-allowlist.json replace the string "git status" with
+# {"command": "git status", "executable": "/usr/bin/git"} to use the rule below.
+#
+# [filters.git-status-advice]
+# description = "Remove selected Git status advice lines"
+# match_command = '^git status$'
+# strip_lines_matching = ['^  [(]use "git (restore|add <file>)']
+#
+# [[tests.git-status-advice]]
+# name = "Keep the branch and drop restore advice"
+# input = "On branch main\n  (use \"git restore <file>...\" to discard changes)\n"
+# expected = "On branch main"

@@ -1,0 +1,6 @@
+[
+  "git status",
+  "git ls-tree -r --name-only HEAD",
+  "gh pr checks <number>",
+  "rg --files <directory>"
+]
