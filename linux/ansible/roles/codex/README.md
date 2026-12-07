@@ -165,9 +165,11 @@ denial, so these checks must not be mistaken for a sandbox.
 ## RTK output filtering
 
 On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
-release in `~/.local/bin/rtk` and registers a user hook. If the CLI is present,
-the role trusts that hook through Codex's app server. The default allowlist
-enables these views of standalone Bash commands.
+build from this repository's releases in `~/.local/bin/rtk` and registers a
+user hook. The build applies the native view patch to pinned upstream RTK
+OSS sources. The role trusts the hook through Codex's app server when the
+Codex CLI is installed. The default allowlist enables these views of
+standalone Bash commands.
 
 | Commands | Output change |
 | --- | --- |
@@ -204,12 +206,49 @@ allowlist object has priority over the shipped view for that exact command.
 The absolute tool path selects RTK's TOML filter dispatcher. Re-run
 `rtk trust` after editing a filter.
 
-`rtk gain` recognizes the hook and `rtk gain --history` includes commands
-filtered by RTK itself. The shipped views run beside RTK, so their savings
-are outside those totals. The role adds `~/.local/share/rtk/history` to the
-Codex sandbox write roots, imports the default SQLite history on the first
-run, and preserves a separately configured database path. Start a new Codex
-session for the updated write roots.
+`rtk gain` recognizes the hook and includes savings from native views,
+manual stock filters, and trusted TOML filters. The role adds
+`~/.local/share/rtk/history` to the Codex sandbox write roots, imports the
+default SQLite history on the first run, and preserves a separately configured
+database path. Start a new Codex session for the updated write roots.
+
+The hook resolves approved commands to `rtk view -- <program> <args>`.
+RTK selects a matching rule and loads its view from `filters.toml`. The role
+installs the default rules at `/etc/rtk/filters.toml`. Trusted project
+`.rtk/filters.toml` and global `~/.config/rtk/filters.toml` rules have priority.
+Edit those files to change a match, view, or parameter, then run `rtk trust`.
+The allowlist still gates automatic rewrites. A command without a matching
+view runs directly. `RTK_NO_TOML=1` also disables the TOML views.
+
+For example, the following trusted override for the default file list view
+changes the minimum size reduction. The argument index is one-based and
+counts arguments after the program name.
+
+```toml
+schema_version = 1
+
+[filters.short-paths]
+match_command = '^rg --files src$'
+
+[filters.short-paths.view]
+allowlist_key = "rg --files <directory>"
+min_savings_percent = 10
+
+[filters.short-paths.view.operation]
+kind = "directory-prefix"
+argument = 2
+```
+
+The [shipped filters.toml](files/rtk-native/filters.toml) shows every supported
+operation and its parameters. `rtk /absolute/path/to/program ...` can also
+apply a matching view through RTK's TOML dispatcher. To configure that path
+in the allowlist, use the exact command and executable object shown above.
+
+The **Codex RTK binaries** workflow builds and tests both Linux musl targets
+from the checksum-pinned source and Cargo lockfile. For a new build, publish
+the two archives from the successful workflow run under a new
+`codex-rtk-v<upstream>-<revision>` release tag. Update the tag and both archive
+SHA-256 values in `defaults/main.yml` to deploy that release.
 
 ## Desktop browser connection
 

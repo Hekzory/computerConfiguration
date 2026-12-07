@@ -1,0 +1,860 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -824,0 +825,6 @@
++    /// Execute an exact command with a conservative output view
++    View {
++        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        args: Vec<OsString>,
++    },
++
+@@ -1284,0 +1291,6 @@
++    /// Print the conservative view allowlist key for exact argv, without running it
++    ViewKey {
++        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        args: Vec<OsString>,
++    },
++
+@@ -1962,0 +1975,5 @@
++
++    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
++        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
++        return core::conservative_view::execute(&argv, Some(view));
++    }
+@@ -3692,0 +3710,8 @@
++            HookCommands::ViewKey { args } => {
++                if let Some(key) = core::conservative_view::key(&args) {
++                    println!("{key}");
++                    0
++                } else {
++                    1
++                }
++            }
+@@ -3739,0 +3765,2 @@
++
++        Commands::View { args } => core::conservative_view::run(&args)?,
+--- a/src/core/constants.rs
++++ b/src/core/constants.rs
+@@ -12,0 +13 @@
++    "view",
+--- a/src/core/mod.rs
++++ b/src/core/mod.rs
+@@ -10,0 +11 @@
++pub mod conservative_view;
+--- a/src/core/stream.rs
++++ b/src/core/stream.rs
+@@ -825,0 +826,81 @@
++/// A bounded byte-level view. Larger stdout and all stderr are streamed verbatim.
++pub fn run_byte_view(
++    cmd: &mut Command,
++    limit: usize,
++    transform: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
++    label: &str,
++) -> Result<i32> {
++    // Reap the child even if the caller closes its output pipe while we are reading.
++    struct ChildGuard(std::process::Child);
++    impl Drop for ChildGuard {
++        fn drop(&mut self) {
++            if matches!(self.0.try_wait(), Ok(None)) {
++                let _ = self.0.kill();
++                let _ = self.0.wait();
++            }
++        }
++    }
++
++    let timer = super::tracking::TimedExecution::start();
++    let mut child = ChildGuard(
++        cmd.stdin(Stdio::inherit())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()?,
++    );
++    let relay = signal_relay::Relay::install(child.0.id());
++    let mut stdout = child.0.stdout.take().context("missing stdout pipe")?;
++    let mut stderr = child.0.stderr.take().context("missing stderr pipe")?;
++    let diagnostics = std::thread::spawn(move || io::copy(&mut stderr, &mut io::stderr().lock()));
++    let mut captured = Vec::new();
++    let mut out = io::stdout().lock();
++    stdout
++        .by_ref()
++        .take(limit as u64 + 1)
++        .read_to_end(&mut captured)?;
++    let oversized = captured.len() > limit;
++    if oversized {
++        out.write_all(&captured)?;
++        out.flush()?;
++        io::copy(&mut stdout, &mut out)?;
++    }
++    let status = child.0.wait()?;
++    let exit_code = status_to_exit_code(status);
++    let diagnostics = diagnostics
++        .join()
++        .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
++    let tracked = format!("rtk view {label}");
++    if oversized {
++        out.flush()?;
++        timer.track_passthrough(label, &tracked);
++    } else {
++        let filtered = if status.success() && diagnostics == 0 {
++            transform(&captured)
++        } else {
++            None
++        };
++        let shown = filtered.as_deref().unwrap_or(&captured);
++        out.write_all(shown)?;
++        out.flush()?;
++        timer.track_byte_sizes(label, &tracked, captured.len(), shown.len());
++    }
++    drop(relay);
++    finish_byte_view(status);
++    Ok(exit_code)
++}
++
++fn finish_byte_view(status: std::process::ExitStatus) {
++    die_by_relayed_signal();
++    #[cfg(unix)]
++    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
++        #[allow(unsafe_code)]
++        // nosemgrep: unsafe-block
++        unsafe {
++            libc::signal(sig, libc::SIG_DFL);
++            libc::raise(sig);
++        }
++    }
++    #[cfg(not(unix))]
++    let _ = status;
++}
++
+--- a/src/core/tracking.rs
++++ b/src/core/tracking.rs
+@@ -2470,0 +2471,22 @@
++    pub fn track_byte_sizes(
++        &self,
++        original_cmd: &str,
++        rtk_cmd: &str,
++        input_len: usize,
++        output_len: usize,
++    ) {
++        let elapsed_ms = self.start.elapsed().as_millis() as u64;
++        let input_tokens = estimate_tokens_from_len(input_len);
++        let output_tokens = estimate_tokens_from_len(output_len);
++
++        if let Ok(tracker) = Tracker::new() {
++            let _ = tracker.record(
++                original_cmd,
++                rtk_cmd,
++                input_tokens,
++                output_tokens,
++                elapsed_ms,
++            );
++        }
++    }
++
+--- a/src/core/toml_filter.rs
++++ b/src/core/toml_filter.rs
+@@ -72,0 +73,2 @@
++    #[serde(default)]
++    pub argv: Vec<String>,
+@@ -90,0 +93,2 @@
++    exclude_command: Option<String>,
++    view: Option<super::conservative_view::ViewDef>,
+@@ -145,0 +150,2 @@
++    exclude_regex: Option<Regex>,
++    pub view: Option<super::conservative_view::View>,
+@@ -199,0 +206,8 @@
++        }
++
++        #[cfg(all(unix, not(test)))]
++        if let Some(content) = system_filters() {
++            match Self::parse_and_compile(&content, "/etc/rtk/filters.toml") {
++                Ok(f) => filters.extend(f),
++                Err(err) => eprintln!("[rtk] warning: system filters: {err}"),
++            }
+@@ -260,0 +275,18 @@
++}
++
++// Host defaults are installed by the administrator. The normal trust-gated
++// project and user files have priority over this file.
++#[cfg(all(unix, not(test)))]
++fn system_filters() -> Option<String> {
++    use std::io::Read as _;
++    use std::os::unix::fs::MetadataExt as _;
++    let file = std::fs::File::open("/etc/rtk/filters.toml").ok()?;
++    let metadata = file.metadata().ok()?;
++    if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
++        return None;
++    }
++    let mut content = String::new();
++    file.take(256 * 1024 + 1)
++        .read_to_string(&mut content)
++        .ok()?;
++    (content.len() <= 256 * 1024).then_some(content)
+@@ -329,0 +362,15 @@
++    if def.view.is_some()
++        && (def.strip_ansi
++            || !def.replace.is_empty()
++            || !def.match_output.is_empty()
++            || !def.strip_lines_matching.is_empty()
++            || !def.keep_lines_matching.is_empty()
++            || def.truncate_lines_at.is_some()
++            || def.head_lines.is_some()
++            || def.tail_lines.is_some()
++            || def.max_lines.is_some()
++            || def.on_empty.is_some()
++            || def.filter_stderr)
++    {
++        return Err("view cannot be combined with text filtering options".into());
++    }
+@@ -398,0 +446,10 @@
++        exclude_regex: def
++            .exclude_command
++            .as_deref()
++            .map(Regex::new)
++            .transpose()
++            .map_err(|error| format!("invalid exclude_command regex: {error}"))?,
++        view: def
++            .view
++            .map(super::conservative_view::ViewDef::compile)
++            .transpose()?,
+@@ -594 +651,7 @@
+-    filters.iter().find(|f| f.match_regex.is_match(command))
++    filters.iter().find(|f| {
++        f.match_regex.is_match(command)
++            && !f
++                .exclude_regex
++                .as_ref()
++                .is_some_and(|exclude| exclude.is_match(command))
++    })
+@@ -874 +937,13 @@
+-            let actual = apply_filter(compiled, &test.input);
++            let actual = if let Some(view) = &compiled.view {
++                let argv = test
++                    .argv
++                    .into_iter()
++                    .map(std::ffi::OsString::from)
++                    .collect::<Vec<_>>();
++                let output = view.apply(test.input.as_bytes(), &argv);
++                output
++                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
++                    .unwrap_or(test.input)
++            } else {
++                apply_filter(compiled, &test.input)
++            };
+--- /dev/null
++++ b/src/core/conservative_view.rs
+@@ -0,0 +1,366 @@
++//! Conservative views selected by an explicit command shape.
++
++use anyhow::{Context, Result};
++use regex::Regex;
++use serde::Deserialize;
++use std::ffi::OsString;
++use std::fmt::Write as _;
++use std::io::{self, IsTerminal};
++use std::path::Path;
++use std::sync::LazyLock;
++
++use super::{shell, stream, toml_filter, user_env, utils};
++
++const LIMIT: usize = 2 * 1024 * 1024;
++
++static OTHER_CONTROL: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap());
++static HTTP_LINK: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"\Ahttps?://[A-Za-z0-9.:-]+/[!-~]+\z").unwrap());
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct ViewDef {
++    allowlist_key: Option<String>,
++    #[serde(default = "default_minimum")]
++    min_savings_percent: usize,
++    operation: OperationDef,
++}
++
++fn default_minimum() -> usize {
++    5
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
++enum OperationDef {
++    StripExactLines { lines: Vec<String> },
++    DirectoryPrefix { argument: usize },
++    GroupPrefixes { pattern: String },
++    GroupPaths,
++    GroupUrlColumn { column: usize, row_pattern: String },
++    CompactJson,
++}
++
++#[derive(Debug)]
++enum Operation {
++    StripExactLines(Vec<Vec<u8>>),
++    DirectoryPrefix(usize),
++    GroupPrefixes(Regex),
++    GroupPaths,
++    GroupUrlColumn { column: usize, row_pattern: Regex },
++    CompactJson,
++}
++
++#[derive(Debug)]
++pub struct View {
++    allowlist_key: Option<String>,
++    min_savings_percent: usize,
++    operation: Operation,
++}
++
++impl ViewDef {
++    pub fn compile(self) -> Result<View, String> {
++        if self.min_savings_percent > 100 {
++            return Err("view.min_savings_percent must be between 0 and 100".into());
++        }
++        let operation = match self.operation {
++            OperationDef::StripExactLines { lines } => {
++                if lines.is_empty() || lines.iter().any(|line| line.contains(['\n', '\r'])) {
++                    return Err(
++                        "strip-exact-lines requires single lines without line terminators".into(),
++                    );
++                }
++                Operation::StripExactLines(
++                    lines
++                        .into_iter()
++                        .map(|line| (line + "\n").into_bytes())
++                        .collect(),
++                )
++            }
++            OperationDef::DirectoryPrefix { argument } if argument > 0 => {
++                Operation::DirectoryPrefix(argument)
++            }
++            OperationDef::DirectoryPrefix { .. } => {
++                return Err(
++                    "directory-prefix argument is a one-based option or argument position".into(),
++                );
++            }
++            OperationDef::GroupPrefixes { pattern } => {
++                let pattern = Regex::new(&pattern).map_err(|error| error.to_string())?;
++                if !pattern.capture_names().any(|name| name == Some("prefix")) {
++                    return Err("group-prefixes requires a named prefix capture".into());
++                }
++                Operation::GroupPrefixes(pattern)
++            }
++            OperationDef::GroupPaths => Operation::GroupPaths,
++            OperationDef::GroupUrlColumn {
++                column,
++                row_pattern,
++            } if column > 0 => Operation::GroupUrlColumn {
++                column: column - 1,
++                row_pattern: Regex::new(&row_pattern).map_err(|error| error.to_string())?,
++            },
++            OperationDef::GroupUrlColumn { .. } => {
++                return Err("group-url-column column is one-based".into());
++            }
++            OperationDef::CompactJson => Operation::CompactJson,
++        };
++        Ok(View {
++            allowlist_key: self.allowlist_key,
++            min_savings_percent: self.min_savings_percent,
++            operation,
++        })
++    }
++}
++
++fn lookup(argv: &[OsString]) -> Option<&'static toml_filter::CompiledFilter> {
++    if toml_filter::toml_disabled() {
++        return None;
++    }
++    let (program, args) = argv.split_first()?;
++    let tool = Path::new(program).file_name()?.to_str()?;
++    let mut command = tool.to_owned();
++    for arg in args {
++        command.push(' ');
++        command.push_str(arg.to_str()?);
++    }
++    toml_filter::find_matching_filter(&command)
++}
++
++pub fn key(argv: &[OsString]) -> Option<&'static str> {
++    let filter = lookup(argv)?;
++    let view = filter.view.as_ref()?;
++    view.matches_arguments(argv)
++        .then(|| view.allowlist_key.as_deref().unwrap_or(&filter.name))
++}
++
++impl View {
++    fn matches_arguments(&self, argv: &[OsString]) -> bool {
++        if let Operation::DirectoryPrefix(index) = self.operation {
++            return argv.get(index).is_some_and(|arg| {
++                arg.to_str()
++                    .is_some_and(|value| !value.starts_with('-') && Path::new(value).is_dir())
++            });
++        }
++        true
++    }
++
++    pub fn apply(&self, raw: &[u8], argv: &[OsString]) -> Option<Vec<u8>> {
++        let compact = match &self.operation {
++            Operation::StripExactLines(lines) => raw
++                .split_inclusive(|&byte| byte == b'\n')
++                .filter(|line| !lines.iter().any(|hint| hint == line))
++                .flatten()
++                .copied()
++                .collect(),
++            Operation::DirectoryPrefix(index) => {
++                path_view(view_text(raw)?, argv.get(*index)?.to_str()?)?.into_bytes()
++            }
++            Operation::GroupPrefixes(pattern) => group_prefixes(view_text(raw)?, |line| {
++                let captures = pattern.captures(line.trim_end_matches('\n'))?;
++                let prefix = captures.name("prefix")?;
++                (prefix.start() == 0 && !prefix.is_empty()).then(|| prefix.as_str())
++            })?
++            .into_bytes(),
++            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::GroupUrlColumn {
++                column,
++                row_pattern,
++            } => group_url_column(view_text(raw)?, *column, row_pattern)?.into_bytes(),
++            Operation::CompactJson => compact_json(raw)?,
++        };
++        (compact.len() < raw.len()
++            && compact.len() * 100 <= raw.len() * (100 - self.min_savings_percent))
++            .then_some(compact)
++    }
++}
++
++fn view_text(raw: &[u8]) -> Option<&str> {
++    let text = std::str::from_utf8(raw).ok()?;
++    (text.ends_with('\n')
++        && !text
++            .chars()
++            .any(|c| c.is_control() && c != '\n' && c != '\t')
++        && !OTHER_CONTROL.is_match(text))
++    .then_some(text)
++}
++
++fn path_view(text: &str, directory: &str) -> Option<String> {
++    let prefix = format!("{}/", directory.trim_end_matches('/'));
++    let mut output = format!("Prefix on every following line: {prefix}\n");
++    for line in text.split_inclusive('\n') {
++        output.push_str(line.strip_prefix(&prefix)?);
++    }
++    Some(output)
++}
++
++fn group_prefixes(text: &str, prefix_of: impl Fn(&str) -> Option<&str>) -> Option<String> {
++    let records = text
++        .split_inclusive('\n')
++        .map(|line| {
++            let prefix = prefix_of(line)?;
++            Some((prefix, &line[prefix.len()..]))
++        })
++        .collect::<Option<Vec<_>>>()?;
++    let mut output = String::from("Shared prefixes, then original line suffixes:\n");
++    for group in records.chunk_by(|lhs, rhs| lhs.0 == rhs.0) {
++        let prefix = serde_json::to_string(group[0].0).ok()?;
++        writeln!(output, "{prefix} × {}", group.len()).ok()?;
++        for (_, line) in group {
++            output.push_str(line);
++        }
++    }
++    Some(output)
++}
++
++fn git_paths(text: &str) -> Option<String> {
++    let mut output = String::from(
++        "Paths grouped by directory. Prepend the heading to each indented name (. means no prefix).\n",
++    );
++    let mut previous = None;
++    for line in text.split_terminator('\n') {
++        if line.is_empty() || line.ends_with('/') || line.contains('\t') {
++            return None;
++        }
++        if line.starts_with('"') {
++            writeln!(output, "{line}").ok()?;
++            previous = None;
++            continue;
++        }
++        let (directory, name) = line
++            .rfind('/')
++            .map_or((".", line), |i| (&line[..=i], &line[i + 1..]));
++        if previous != Some(directory) {
++            writeln!(output, "{directory}").ok()?;
++            previous = Some(directory);
++        }
++        writeln!(output, "\t{name}").ok()?;
++    }
++    Some(output)
++}
++
++fn group_url_column(text: &str, column: usize, row_pattern: &Regex) -> Option<String> {
++    let rows = text
++        .split_terminator('\n')
++        .map(|line| {
++            if !row_pattern.is_match(line) {
++                return None;
++            }
++            let items: Vec<_> = line.split('\t').collect();
++            let url = items.get(column)?;
++            (url.is_empty() || HTTP_LINK.is_match(url)).then_some(items)
++        })
++        .collect::<Option<Vec<_>>>()?;
++
++    let mut urls = rows
++        .iter()
++        .map(|row| row[column])
++        .filter(|url| !url.is_empty());
++    let first = urls.next()?;
++    let mut n = first.len();
++    let mut count = 1;
++    for url in urls {
++        n = first
++            .bytes()
++            .take(n)
++            .zip(url.bytes())
++            .take_while(|(a, b)| a == b)
++            .count();
++        count += 1;
++    }
++    if count < 3 {
++        return None;
++    }
++    let directory = first[..n].rsplit_once('/')?.0;
++    if !HTTP_LINK.is_match(directory) {
++        return None;
++    }
++    let prefix = &first[..=directory.len()];
++    let json_prefix = serde_json::to_string(prefix).ok()?;
++    let mut output = format!(
++        "Shared link prefix (field {}, @/): {json_prefix}\n",
++        column + 1
++    );
++    for row in rows {
++        for (index, cell) in row.iter().enumerate() {
++            if index > 0 {
++                output.push('\t');
++            }
++            if index == column && !cell.is_empty() {
++                write!(output, "@/{}", cell.strip_prefix(prefix)?).ok()?;
++            } else {
++                output.push_str(cell);
++            }
++        }
++        output.push('\n');
++    }
++    Some(output)
++}
++
++fn compact_json(raw: &[u8]) -> Option<Vec<u8>> {
++    let text = std::str::from_utf8(raw).ok()?;
++    if !text
++        .trim_start_matches([' ', '\t', '\r', '\n'])
++        .starts_with(['{', '['])
++    {
++        return None;
++    }
++    // Validate the document without parsing numeric lexemes or collapsing duplicate keys.
++    let mut de = serde_json::Deserializer::from_str(text);
++    serde::de::IgnoredAny::deserialize(&mut de).ok()?;
++    de.end().ok()?;
++
++    let mut output = Vec::with_capacity(raw.len());
++    let (mut quoted, mut escaped) = (false, false);
++    for &byte in raw {
++        if quoted {
++            output.push(byte);
++            if escaped {
++                escaped = false;
++            } else if byte == b'\\' {
++                escaped = true;
++            } else if byte == b'"' {
++                quoted = false;
++            }
++        } else if byte == b'"' {
++            output.push(byte);
++            quoted = true;
++        } else if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
++            output.push(byte);
++        }
++    }
++    if raw.ends_with(b"\n") {
++        output.push(b'\n');
++    }
++    Some(output)
++}
++
++pub fn run(argv: &[OsString]) -> Result<i32> {
++    let view = lookup(argv).and_then(|filter| filter.view.as_ref());
++    execute(argv, view)
++}
++
++pub fn execute(argv: &[OsString], view: Option<&View>) -> Result<i32> {
++    let (program, args) = argv.split_first().context("expected a command")?;
++    let mut child = program.to_str().map_or_else(
++        || std::process::Command::new(program),
++        utils::resolved_command,
++    );
++    child.args(args);
++    let interactive =
++        io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal();
++    if let Some(view) = view
++        && view.matches_arguments(argv)
++        && !interactive
++        && user_env::var("RTK_DISABLED").as_deref() != Some("1")
++    {
++        let visible: Vec<_> = argv.iter().map(|arg| arg.to_string_lossy()).collect();
++        let label = shell::display_command(&visible);
++        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw, argv), &label)
++    } else {
++        Ok(stream::status_to_exit_code(child.status()?))
++    }
++}
++
++#[cfg(test)]
++mod tests;
+--- /dev/null
++++ b/src/core/conservative_view/tests.rs
+@@ -0,0 +1,247 @@
++use super::*;
++
++fn make(operation: OperationDef) -> View {
++    ViewDef {
++        allowlist_key: None,
++        min_savings_percent: 5,
++        operation,
++    }
++    .compile()
++    .unwrap()
++}
++
++fn run(operation: OperationDef, bytes: &[u8]) -> Option<Vec<u8>> {
++    make(operation).apply(bytes, &[])
++}
++
++fn group(pattern: &str, bytes: &[u8]) -> Option<Vec<u8>> {
++    run(
++        OperationDef::GroupPrefixes {
++            pattern: pattern.into(),
++        },
++        bytes,
++    )
++}
++
++fn paths(directory: &str, bytes: &[u8]) -> Option<Vec<u8>> {
++    make(OperationDef::DirectoryPrefix { argument: 2 })
++        .apply(bytes, &["example".into(), "-f".into(), directory.into()])
++}
++
++fn urls(bytes: &[u8]) -> Option<Vec<u8>> {
++    run(
++        OperationDef::GroupUrlColumn {
++            column: 4,
++            row_pattern: r"^[^	]+	(?:pass|skipping)	[^	]*	[^	]*(?:	[^	]*)?$".into(),
++        },
++        bytes,
++    )
++}
++
++const GH_LOG: &str = r"^(?P<prefix>[^	]+	[^	]+	)";
++const GO_TEST: &str = r"^(?P<prefix>ok	[A-Za-z0-9._/-]+/)pkg[0-9]+	[0-9.]+s$";
++const JOURNAL: &str = r"^(?P<prefix>Dec 07 12:34:56 lab host-service\[[0-9]+\]: )";
++
++fn restore_groups(output: Vec<u8>) -> Vec<u8> {
++    let output = String::from_utf8(output).unwrap();
++    let mut lines = output.split_terminator('\n');
++    assert_eq!(
++        lines.next(),
++        Some("Shared prefixes, then original line suffixes:")
++    );
++    let mut restored = String::new();
++    while let Some(group) = lines.next() {
++        let (prefix, count) = group.rsplit_once(" × ").unwrap();
++        let prefix: String = serde_json::from_str(prefix).unwrap();
++        for _ in 0..count.parse().unwrap() {
++            writeln!(restored, "{prefix}{}", lines.next().unwrap()).unwrap();
++        }
++    }
++    restored.into_bytes()
++}
++
++#[test]
++fn plain_status_only_removes_exact_advice() {
++    let state = b"interactive rebase in progress\n  (use \"git rebase --continue\" once conflicts are resolved)\n\tpath-\xff.txt\n\tsubmodule (new commits, modified content)\n";
++    let advice = b"  (use \"git restore <file>...\" to discard changes in working directory)\n";
++    let strip = make(OperationDef::StripExactLines {
++        lines: vec![String::from_utf8(advice[..advice.len() - 1].to_owned()).unwrap()],
++    });
++    let raw = [advice.as_slice(), state, advice, b"\n"].concat();
++    assert_eq!(
++        strip.apply(&raw, &[]).unwrap(),
++        [state.as_slice(), b"\n"].concat()
++    );
++    assert!(strip.apply(&advice[..advice.len() - 1], &[]).is_none());
++}
++
++#[test]
++fn paths_keep_order_duplicates_and_every_match() {
++    let dir = "project/components/repeated/generated";
++    for row in [
++        "file with  spaces.txt\n".repeat(10),
++        "file:38:  expected and exact long trailing text\n".repeat(10),
++    ] {
++        let raw = format!("{dir}/{row}").replace("\n", &format!("\n{dir}/"));
++        let raw = raw.strip_suffix(&format!("{dir}/")).unwrap();
++        let output = paths(dir, raw.as_bytes()).unwrap();
++        let output = String::from_utf8(output).unwrap();
++        let (header, short) = output.split_once('\n').unwrap();
++        assert_eq!(header, format!("Prefix on every following line: {dir}/"));
++        assert_eq!(short, row);
++    }
++    for raw in [
++        b"unexpected row\n".as_slice(),
++        b"x\xff\n",
++        b"path/file\r\n",
++        b"path/missing final LF",
++        "path/unexpected\u{202e}\n".as_bytes(),
++        b"path/file\x00\n",
++    ] {
++        assert!(paths("path", raw).is_none());
++    }
++}
++
++#[test]
++fn git_path_groups_roundtrip() {
++    let prefix = "project/components/repeated/generated/";
++    let raw = format!(
++        "root-file\n{}{prefix}two  spaces\n\"odd\\tname\"\n{prefix}utf8-é\n",
++        format!("{prefix}another-file\n").repeat(12),
++    );
++    let compact = run(OperationDef::GroupPaths, raw.as_bytes()).unwrap();
++    let compact = String::from_utf8(compact).unwrap();
++    let mut restored = String::new();
++    let mut directory = "";
++    for row in compact.lines().skip(1) {
++        if let Some(name) = row.strip_prefix('\t') {
++            writeln!(restored, "{directory}{name}").unwrap();
++        } else if row.starts_with('"') {
++            writeln!(restored, "{row}").unwrap();
++        } else {
++            directory = if row == "." { "" } else { row };
++        }
++    }
++    assert_eq!(restored, raw);
++}
++
++#[test]
++fn github_check_links_keep_checks_and_tab_fields() {
++    let prefix = "https://github.example/org/project/actions/runs/123/job/";
++    let mut raw = (0..15)
++        .map(|n| format!("name  {n}\tpass\t7s\t{prefix}{n}\t\n"))
++        .collect::<String>();
++    raw.push_str("skip\tskipping\t0\t\t\n");
++    let compact = urls(raw.as_bytes()).unwrap();
++    let compact = String::from_utf8(compact).unwrap();
++    assert!(compact.starts_with(&format!("Shared link prefix (field 4, @/): \"{prefix}\"\n")));
++    assert_eq!(
++        compact
++            .lines()
++            .skip(1)
++            .map(|row| row.replace("\t@/", &format!("\t{prefix}")))
++            .collect::<Vec<_>>(),
++        raw.lines().collect::<Vec<_>>(),
++    );
++    assert!(urls(format!("{raw}unexpected\tchanged-state\t\t\n").as_bytes()).is_none());
++}
++
++#[test]
++fn github_log_groups_keep_failing_lines_and_step_order() {
++    let step = "Build Configurations (A)\tExecute Integration\t";
++    let other = "Build Configurations (A)\tSecond step\t";
++    let raw = format!(
++        "{}{other}2026-03-01T04:05:07Z AssertionError: 5 != 4\ttrace tail\n{step}closing\n",
++        format!("{step}2026-03-01T04:05:06Z  Downloaded\n").repeat(8),
++    );
++    assert_eq!(
++        restore_groups(group(GH_LOG, raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    assert!(group(GH_LOG, format!("{raw}unknown field layout\n").as_bytes()).is_none());
++}
++
++#[test]
++fn api_json_retains_duplicate_keys_and_number_lexemes() {
++    let raw = br#"{  "x" : 9007199254740993123,  "x" : -0.00e+003, "y" : 1e90000, "note" : " two  spaces \u0041 \" exact " }
++"#;
++    let expected = br#"{"x":9007199254740993123,"x":-0.00e+003,"y":1e90000,"note":" two  spaces \u0041 \" exact "}
++"#;
++    assert_eq!(run(OperationDef::CompactJson, raw).unwrap(), expected);
++    for invalid in [
++        b"\x00".as_slice(),
++        b"{}\n{}",
++        b"null\n",
++        b"[1,]",
++        b"{\"x\":NaN}",
++    ] {
++        assert!(run(OperationDef::CompactJson, invalid).is_none());
++    }
++}
++
++#[test]
++fn go_test_only_groups_unambiguous_package_results() {
++    let root = "example.com/large-tree/components/subsystem";
++    let raw = (0..12)
++        .map(|n| format!("ok\t{root}/pkg{n:02}\t0.002s\n"))
++        .collect::<String>();
++    assert_eq!(
++        restore_groups(group(GO_TEST, raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    for tail in [
++        "coverage: 39% of statements\n",
++        "--- FAIL: TestOne (0.00s)\n",
++        "{\"Action\":\"skip\"}\n",
++    ] {
++        assert!(group(GO_TEST, format!("{raw}{tail}").as_bytes()).is_none());
++    }
++}
++
++#[test]
++fn journal_only_groups_identical_consecutive_headers() {
++    let parent = "Dec 07 12:34:56 lab host-service";
++    let raw = format!(
++        "{}{}",
++        format!("{parent}[111]:  sample\n").repeat(14),
++        format!("{parent}[099]: another source\n").repeat(8),
++    );
++    assert_eq!(
++        restore_groups(group(JOURNAL, raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    assert!(group(JOURNAL, format!("{raw}-- Boot changed --\n").as_bytes()).is_none());
++}
++
++#[test]
++fn view_configuration_rejects_invalid_settings() {
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 101,
++            operation: OperationDef::GroupPaths,
++        }
++        .compile()
++        .is_err()
++    );
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 5,
++            operation: OperationDef::GroupPrefixes {
++                pattern: "^without-capture".into()
++            },
++        }
++        .compile()
++        .is_err()
++    );
++    assert!(
++        ViewDef {
++            allowlist_key: None,
++            min_savings_percent: 5,
++            operation: OperationDef::DirectoryPrefix { argument: 0 },
++        }
++        .compile()
++        .is_err()
++    );
++}

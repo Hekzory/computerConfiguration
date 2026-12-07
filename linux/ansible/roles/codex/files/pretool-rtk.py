@@ -8,25 +8,36 @@ import shlex
 import subprocess
 import sys
 
-sys.dont_write_bytecode = True
-try:
-    from rtk_views import select_view
-except ImportError:
-    sys.exit(0)
-
-
 ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
 SIMPLE_COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: [A-Za-z0-9_./:=,+%@-]+)*")
 
 
-def view_command(command):
-    program = command.split(" ", 1)[0]
-    runner = shlex.quote(str(Path(__file__).with_name("rtk_views.py")))
-    # Resolve the executable in the execution shell, including Bash's hash table.
-    # Functions and aliases retain the original shell invocation.
+PLACEHOLDERS = {
+    "<number>": re.compile(r"[1-9][0-9]*"),
+    "<word>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*"),
+    "<directory>": re.compile(r"[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*"),
+    "<endpoint>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*"),
+}
+
+
+def matches_allowlist_key(argv, key):
+    parts = key.split()
+    if len(parts) != len(argv):
+        return False
+    return all(
+        PLACEHOLDERS[part].fullmatch(arg) if part in PLACEHOLDERS else part == arg
+        for part, arg in zip(parts, argv)
+    )
+
+
+def view_command(binary, command, program):
+    binary = shlex.quote(binary)
+    args = command[len(program):]
+    # Resolve executables in Bash, including its hash table. Functions and
+    # aliases still run through the original shell invocation.
     return (
         f'if [[ "$(builtin type -t -- {program})" == file ]]; then '
-        f'/usr/bin/python3 -B {runner} "$(builtin type -p -- {program})" {command}; '
+        f'{binary} view -- "$(builtin type -p -- {program})"{args}; '
         f'else {command}; fi'
     )
 
@@ -49,6 +60,9 @@ def main():
         return
 
     binary = sys.argv[1]
+    if not os.access(binary, os.X_OK):
+        return
+    program, *args = command.split()
     custom = next((entry for entry in approved
                    if isinstance(entry, dict) and entry.get("command") == command), None)
     if custom is not None:
@@ -56,24 +70,26 @@ def main():
         if not isinstance(executable, str):
             return
         target = Path(executable)
-        program, *args = command.split()
         if (not target.is_absolute() or target.name != program or not target.is_file()
-                or not os.access(target, os.X_OK) or not os.access(binary, os.X_OK)):
+                or not os.access(target, os.X_OK)):
             return
-        # The absolute tool path selects RTK's TOML filter dispatcher, even if it
-        # has a built-in handler for this tool. RTK enforces filter trust itself.
+        # The absolute tool path selects RTK's TOML dispatcher and trust rules.
         updated = shlex.join([binary, executable, *args])
     else:
+        if not any(isinstance(entry, str) and entry.split(" ", 1)[0] == program for entry in approved):
+            return
         cwd = tool_input.get("workdir", event.get("cwd"))
-        view = select_view(command, cwd)
-        if view and (view[0] in approved or command in approved):
-            if not Path(__file__).with_name("rtk_views.py").is_file() or not os.access(binary, os.X_OK):
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            return
+        result = subprocess.run(
+            [binary, "hook", "view-key", "--", program, *args], cwd=cwd,
+            capture_output=True, text=True, timeout=1,
+        )
+        if result.returncode == 0:
+            key = result.stdout.rstrip("\n")
+            if command not in approved and (key not in approved or not matches_allowlist_key([program, *args], key)):
                 return
-            updated = view_command(command)
-        elif command in approved:
-            updated = stock_command(binary, command)
-            if updated is None:
-                return
+            updated = view_command(binary, command, program)
         else:
             return
 
@@ -83,21 +99,6 @@ def main():
         "permissionDecision": "allow",
         "updatedInput": tool_input,
     }}))
-
-
-def stock_command(binary, command):
-    result = subprocess.run(
-        [binary, "hook", "check", "--agent", "codex", "--", command],
-        capture_output=True,
-        text=True,
-        timeout=1,
-    )
-    replacement = result.stdout.rstrip("\n")
-    prefix = "rtk "
-    if (result.returncode or not replacement.startswith(prefix)
-            or not SIMPLE_COMMAND.fullmatch(replacement)):
-        return
-    return shlex.join([binary, *replacement.removeprefix(prefix).split()])
 
 
 if __name__ == "__main__":
