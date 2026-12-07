@@ -106,10 +106,22 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                                  {"query", "query_range", "labels", "label_values", "series"})
                 self.assertTrue(all(tool.annotations.read_only_hint for tool in catalog.tools))
                 for tool in catalog.tools:
+                    properties = tool.input_schema["properties"]
+                    scope_description = properties["scope"]["description"]
+                    for key in client.SCOPE_KEYS | client.EXTRA_SCOPE_KEYS:
+                        self.assertIn(key, scope_description)
+                    self.assertIn("at least one", scope_description)
+                    self.assertIn("match selectors", scope_description)
+                    delivery = properties["delivery"]
+                    self.assertEqual(delivery["default"], "auto")
+                    self.assertIn("auto (default) to return a file", delivery["description"])
+                    self.assertIn("4 KiB", delivery["description"])
                     if tool.name in {"query", "query_range"}:
-                        timeout = tool.input_schema["properties"]["timeout_seconds"]
+                        timeout = properties["timeout_seconds"]
                         self.assertEqual((timeout["minimum"], timeout["maximum"], timeout["default"]), (1, 10, 8))
                         self.assertIn("1 to 10", timeout["description"])
+                    if tool.name == "query_range":
+                        self.assertIn("at most 2000 points", properties["step_seconds"]["description"])
 
                 async def read(tool, args):
                     reply = await session.call_tool(tool, args)
@@ -167,7 +179,6 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                     ("query", {**instant, "profile": "unknown"}),
                     ("query", {**instant, "timeout_seconds": 25}),
                     ("query", {**instant, "time": "2026-11-30T11:00:00"}),
-                    ("query_range", {**instant, **span, "step_seconds": 1, "end": 86400}),
                     ("query_range", {**instant, **span, "end": 0, "start": 60}),
                     ("query_range", {**instant, **span, "start": 0, "end": 32 * 86400}),
                     ("series", {**options, "match": []}),
@@ -175,7 +186,18 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 ]:
                     with self.subTest(tool=tool, args=args):
                         self.assertTrue((await session.call_tool(tool, args)).is_error)
+                unknown_scope = await session.call_tool(
+                    "query", {**instant, "scope": {**scope, "tenantName": "demo", "dc": "a"}},
+                )
+                self.assertTrue(unknown_scope.is_error)
+                self.assertIn("Unsupported scope keys 'dc', 'tenantName'", unknown_scope.content[0].text)
+                small_step = await session.call_tool(
+                    "query_range", {**instant, **span, "step_seconds": 1, "end": 2000},
+                )
+                self.assertTrue(small_step.is_error)
+                self.assertIn("step_seconds >= 2", small_step.content[0].text)
                 self.assertEqual(len(fixture.requests), calls)
+                await read("query_range", {**instant, **span, "step_seconds": 1, "end": 1999})
                 self.assertTrue((await session.call_tool("query_range",
                                 {**instant, **span, "query": "long", "end": 14400,
                                  "view": "points", "delivery": "inline"})).is_error)
