@@ -1,0 +1,725 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -824,0 +825,6 @@
++    /// Execute an exact command with a conservative output view
++    View {
++        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        args: Vec<OsString>,
++    },
++
+@@ -1284,0 +1291,6 @@
++    /// Print the conservative view allowlist key for exact argv, without running it
++    ViewKey {
++        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        args: Vec<OsString>,
++    },
++
+@@ -3692,0 +3705,8 @@
++            HookCommands::ViewKey { args } => {
++                if let Some(key) = core::conservative_view::key(&args) {
++                    println!("{key}");
++                    0
++                } else {
++                    1
++                }
++            }
+@@ -3739,0 +3760,2 @@
++
++        Commands::View { args } => core::conservative_view::run(&args)?,
+--- a/src/core/constants.rs
++++ b/src/core/constants.rs
+@@ -12,0 +13 @@
++    "view",
+--- a/src/core/mod.rs
++++ b/src/core/mod.rs
+@@ -10,0 +11 @@
++pub mod conservative_view;
+--- a/src/core/stream.rs
++++ b/src/core/stream.rs
+@@ -825,0 +826,81 @@
++/// A bounded byte-level view. Larger stdout and all stderr are streamed verbatim.
++pub fn run_byte_view(
++    cmd: &mut Command,
++    limit: usize,
++    transform: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
++    label: &str,
++) -> Result<i32> {
++    // Reap the child even if the caller closes its output pipe while we are reading.
++    struct ChildGuard(std::process::Child);
++    impl Drop for ChildGuard {
++        fn drop(&mut self) {
++            if matches!(self.0.try_wait(), Ok(None)) {
++                let _ = self.0.kill();
++                let _ = self.0.wait();
++            }
++        }
++    }
++
++    let timer = super::tracking::TimedExecution::start();
++    let mut child = ChildGuard(
++        cmd.stdin(Stdio::inherit())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()?,
++    );
++    let relay = signal_relay::Relay::install(child.0.id());
++    let mut stdout = child.0.stdout.take().context("missing stdout pipe")?;
++    let mut stderr = child.0.stderr.take().context("missing stderr pipe")?;
++    let diagnostics = std::thread::spawn(move || io::copy(&mut stderr, &mut io::stderr().lock()));
++    let mut captured = Vec::new();
++    let mut out = io::stdout().lock();
++    stdout
++        .by_ref()
++        .take(limit as u64 + 1)
++        .read_to_end(&mut captured)?;
++    let oversized = captured.len() > limit;
++    if oversized {
++        out.write_all(&captured)?;
++        out.flush()?;
++        io::copy(&mut stdout, &mut out)?;
++    }
++    let status = child.0.wait()?;
++    let exit_code = status_to_exit_code(status);
++    let diagnostics = diagnostics
++        .join()
++        .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
++    let tracked = format!("rtk view {label}");
++    if oversized {
++        out.flush()?;
++        timer.track_passthrough(label, &tracked);
++    } else {
++        let filtered = if status.success() && diagnostics == 0 {
++            transform(&captured)
++        } else {
++            None
++        };
++        let shown = filtered.as_deref().unwrap_or(&captured);
++        out.write_all(shown)?;
++        out.flush()?;
++        timer.track_byte_sizes(label, &tracked, captured.len(), shown.len());
++    }
++    drop(relay);
++    finish_byte_view(status);
++    Ok(exit_code)
++}
++
++fn finish_byte_view(status: std::process::ExitStatus) {
++    die_by_relayed_signal();
++    #[cfg(unix)]
++    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
++        #[allow(unsafe_code)]
++        // nosemgrep: unsafe-block
++        unsafe {
++            libc::signal(sig, libc::SIG_DFL);
++            libc::raise(sig);
++        }
++    }
++    #[cfg(not(unix))]
++    let _ = status;
++}
++
+--- a/src/core/tracking.rs
++++ b/src/core/tracking.rs
+@@ -2470,0 +2471,22 @@
++    pub fn track_byte_sizes(
++        &self,
++        original_cmd: &str,
++        rtk_cmd: &str,
++        input_len: usize,
++        output_len: usize,
++    ) {
++        let elapsed_ms = self.start.elapsed().as_millis() as u64;
++        let input_tokens = estimate_tokens_from_len(input_len);
++        let output_tokens = estimate_tokens_from_len(output_len);
++
++        if let Ok(tracker) = Tracker::new() {
++            let _ = tracker.record(
++                original_cmd,
++                rtk_cmd,
++                input_tokens,
++                output_tokens,
++                elapsed_ms,
++            );
++        }
++    }
++
+--- /dev/null
++++ b/src/core/conservative_view.rs
+@@ -0,0 +1,367 @@
++//! Conservative views selected by an explicit command shape.
++
++use anyhow::{Context, Result};
++use regex::Regex;
++use serde::Deserialize;
++use std::ffi::OsString;
++use std::fmt::Write as _;
++use std::io::{self, IsTerminal};
++use std::path::Path;
++use std::sync::LazyLock;
++
++use super::{shell, stream, user_env, utils};
++
++const LIMIT: usize = 2 * 1024 * 1024;
++const STATUS_ADVICE: [&[u8]; 4] = [
++    b"  (use \"git add <file>...\" to include in what will be committed)\n",
++    b"  (use \"git add <file>...\" to update what will be committed)\n",
++    b"  (use \"git restore <file>...\" to discard changes in working directory)\n",
++    b"  (use \"git restore --staged <file>...\" to unstage)\n",
++];
++
++static PATH_ARGUMENT: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*\z").unwrap());
++static SEARCH_WORD: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").unwrap());
++static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
++    Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*\z").unwrap()
++});
++static OTHER_CONTROL: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap());
++static HTTP_LINK: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"\Ahttps?://[A-Za-z0-9.:-]+/[!-~]+\z").unwrap());
++static GO_RESULT: LazyLock<Regex> = LazyLock::new(|| {
++    Regex::new(
++        r"\A(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])\z",
++    )
++    .unwrap()
++});
++static JOURNAL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
++    Regex::new(concat!(
++        r"\A(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) ",
++        r"[A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: ",
++    ))
++    .unwrap()
++});
++
++#[derive(Debug)]
++enum View<'a> {
++    DirPrefix(&'a str),
++    GhLog,
++    GitPaths,
++    GhChecks,
++    GitStatus,
++    Json,
++    GoTest,
++    Journal,
++}
++
++fn positive_number(value: &str) -> bool {
++    value.starts_with(|c: char| matches!(c, '1'..='9')) && value.bytes().all(|b| b.is_ascii_digit())
++}
++
++fn readable_api(endpoint: &str) -> bool {
++    ENDPOINT.is_match(endpoint) && !endpoint.eq_ignore_ascii_case("graphql")
++}
++
++fn directory<'a>(key: &'static str, path: &'a str) -> Option<(&'static str, View<'a>)> {
++    (PATH_ARGUMENT.is_match(path) && Path::new(path).is_dir())
++        .then_some((key, View::DirPrefix(path)))
++}
++
++fn select<'a>(tool: &str, args: &[&'a str]) -> Option<(&'static str, View<'a>)> {
++    use View::*;
++
++    let rule = match (tool, args) {
++        ("git", ["status"]) => ("git status", GitStatus),
++        ("git", ["ls-files"]) => ("git ls-files", GitPaths),
++        ("git", ["ls-files", "--others", "--exclude-standard"]) => {
++            ("git ls-files --others --exclude-standard", GitPaths)
++        }
++        ("git", ["ls-tree", "-r", "--name-only", "HEAD"]) => {
++            ("git ls-tree -r --name-only HEAD", GitPaths)
++        }
++        ("git", ["diff", "--name-only"]) => ("git diff --name-only", GitPaths),
++        ("git", ["diff", "--cached", "--name-only"]) => ("git diff --cached --name-only", GitPaths),
++        ("git", ["show", "--format=", "--name-only", "HEAD"]) => {
++            ("git show --format= --name-only HEAD", GitPaths)
++        }
++        ("gh", ["pr", "checks", id]) if positive_number(id) => ("gh pr checks <number>", GhChecks),
++        ("gh", ["run", "view", id, "--log"]) if positive_number(id) => {
++            ("gh run view <number> --log", GhLog)
++        }
++        ("gh", ["run", "view", id, "--log-failed"]) if positive_number(id) => {
++            ("gh run view <number> --log-failed", GhLog)
++        }
++        ("rg", ["--files", path]) => return directory("rg --files <directory>", path),
++        ("rg", ["-l", word, path]) if SEARCH_WORD.is_match(word) => {
++            return directory("rg -l <word> <directory>", path);
++        }
++        ("rg", ["-n", word, path]) if SEARCH_WORD.is_match(word) => {
++            return directory("rg -n <word> <directory>", path);
++        }
++        ("grep", ["-Rn", word, path]) if SEARCH_WORD.is_match(word) => {
++            return directory("grep -Rn <word> <directory>", path);
++        }
++        ("find", [path, "-type", "f"]) => return directory("find <directory> -type f", path),
++        ("gh", ["api", endpoint]) if readable_api(endpoint) => ("gh api <endpoint>", Json),
++        ("gh", ["api", endpoint, "--paginate", "--slurp"]) if readable_api(endpoint) => {
++            ("gh api <endpoint> --paginate --slurp", Json)
++        }
++        ("glab", ["api", endpoint]) if readable_api(endpoint) => ("glab api <endpoint>", Json),
++        ("go", ["test"]) => ("go test", GoTest),
++        ("go", ["test", "./..."]) => ("go test ./...", GoTest),
++        ("journalctl", ["--no-pager", "-n", n]) if positive_number(n) => {
++            ("journalctl --no-pager -n <number>", Journal)
++        }
++        _ => return None,
++    };
++    Some(rule)
++}
++
++fn view_for_argv(argv: &[OsString]) -> Option<(&'static str, View<'_>)> {
++    let (program, args) = argv.split_first()?;
++    let tool = Path::new(program).file_name()?.to_str()?;
++    let args = args
++        .iter()
++        .map(|arg| arg.to_str())
++        .collect::<Option<Vec<_>>>()?;
++    select(tool, &args)
++}
++
++pub fn key(argv: &[OsString]) -> Option<&'static str> {
++    view_for_argv(argv).map(|(key, _)| key)
++}
++
++impl View<'_> {
++    fn apply(&self, raw: &[u8]) -> Option<Vec<u8>> {
++        let compact = match self {
++            Self::GitStatus => raw
++                .split_inclusive(|&byte| byte == b'\n')
++                .filter(|line| !STATUS_ADVICE.contains(line))
++                .flatten()
++                .copied()
++                .collect(),
++            Self::DirPrefix(dir) => path_view(view_text(raw)?, dir)?.into_bytes(),
++            Self::GhLog => group_prefixes(view_text(raw)?, |line| {
++                let (job, rest) = line.split_once('\t')?;
++                let (step, _) = rest.split_once('\t')?;
++                (!job.is_empty() && !step.is_empty()).then(|| &line[..job.len() + step.len() + 2])
++            })?
++            .into_bytes(),
++            Self::GitPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Self::GhChecks => gh_checks(view_text(raw)?)?.into_bytes(),
++            Self::Json => compact_json(raw)?,
++            Self::GoTest => group_prefixes(view_text(raw)?, |line| {
++                if GO_RESULT.is_match(line.trim_end_matches('\n')) {
++                    line.rfind('/').map(|i| &line[..=i])
++                } else {
++                    None
++                }
++            })?
++            .into_bytes(),
++            Self::Journal => group_prefixes(view_text(raw)?, |line| {
++                JOURNAL_PREFIX.find(line).map(|m| m.as_str())
++            })?
++            .into_bytes(),
++        };
++        // Status hints are safe to remove even when the relative gain is small.
++        let threshold = if matches!(self, Self::GitStatus) {
++            100
++        } else {
++            95
++        };
++        (compact.len() < raw.len() && compact.len() * 100 <= raw.len() * threshold)
++            .then_some(compact)
++    }
++}
++
++fn view_text(raw: &[u8]) -> Option<&str> {
++    let text = std::str::from_utf8(raw).ok()?;
++    (text.ends_with('\n')
++        && !text
++            .chars()
++            .any(|c| c.is_control() && c != '\n' && c != '\t')
++        && !OTHER_CONTROL.is_match(text))
++    .then_some(text)
++}
++
++fn path_view(text: &str, directory: &str) -> Option<String> {
++    let prefix = format!("{}/", directory.trim_end_matches('/'));
++    let mut output = format!("Prefix on every following line: {prefix}\n");
++    for line in text.split_inclusive('\n') {
++        output.push_str(line.strip_prefix(&prefix)?);
++    }
++    Some(output)
++}
++
++fn group_prefixes(text: &str, prefix_of: impl Fn(&str) -> Option<&str>) -> Option<String> {
++    let records = text
++        .split_inclusive('\n')
++        .map(|line| {
++            let prefix = prefix_of(line)?;
++            Some((prefix, &line[prefix.len()..]))
++        })
++        .collect::<Option<Vec<_>>>()?;
++    let mut output = String::from("Shared prefixes, then original line suffixes:\n");
++    for group in records.chunk_by(|lhs, rhs| lhs.0 == rhs.0) {
++        let prefix = serde_json::to_string(group[0].0).ok()?;
++        writeln!(output, "{prefix} × {}", group.len()).ok()?;
++        for (_, line) in group {
++            output.push_str(line);
++        }
++    }
++    Some(output)
++}
++
++fn git_paths(text: &str) -> Option<String> {
++    let mut output = String::from(
++        "Paths grouped by directory. Prepend the heading to each indented name (. means no prefix).\n",
++    );
++    let mut previous = None;
++    for line in text.split_terminator('\n') {
++        if line.is_empty() || line.ends_with('/') || line.contains('\t') {
++            return None;
++        }
++        if line.starts_with('"') {
++            writeln!(output, "{line}").ok()?;
++            previous = None;
++            continue;
++        }
++        let (directory, name) = line
++            .rfind('/')
++            .map_or((".", line), |i| (&line[..=i], &line[i + 1..]));
++        if previous != Some(directory) {
++            writeln!(output, "{directory}").ok()?;
++            previous = Some(directory);
++        }
++        writeln!(output, "\t{name}").ok()?;
++    }
++    Some(output)
++}
++
++fn gh_checks(text: &str) -> Option<String> {
++    let rows = text
++        .split_terminator('\n')
++        .map(|line| {
++            let items = line.split('\t').collect::<Vec<_>>();
++            match items.as_slice() {
++                [name, result, _, url] | [name, result, _, url, _]
++                    if !name.is_empty()
++                        && matches!(
++                            *result,
++                            "pass"
++                                | "fail"
++                                | "pending"
++                                | "skipping"
++                                | "skipped"
++                                | "cancel"
++                                | "cancelled"
++                                | "neutral"
++                        )
++                        && (url.is_empty() || HTTP_LINK.is_match(url)) =>
++                {
++                    Some(items)
++                }
++                _ => None,
++            }
++        })
++        .collect::<Option<Vec<_>>>()?;
++
++    let mut urls = rows.iter().map(|row| row[3]).filter(|url| !url.is_empty());
++    let first = urls.next()?;
++    let mut n = first.len();
++    let mut count = 1;
++    for url in urls {
++        n = first
++            .bytes()
++            .take(n)
++            .zip(url.bytes())
++            .take_while(|(a, b)| a == b)
++            .count();
++        count += 1;
++    }
++    if count < 3 {
++        return None;
++    }
++    let directory = first[..n].rsplit_once('/')?.0;
++    if !HTTP_LINK.is_match(directory) {
++        return None;
++    }
++    let prefix = &first[..=directory.len()];
++    let json_prefix = serde_json::to_string(prefix).ok()?;
++    let mut output = format!("Shared link prefix (field 4, @/): {json_prefix}\n");
++    for row in rows {
++        write!(output, "{}\t{}\t{}\t", row[0], row[1], row[2]).ok()?;
++        if !row[3].is_empty() {
++            write!(output, "@/{}", row[3].strip_prefix(prefix)?).ok()?;
++        }
++        if let Some(extra) = row.get(4) {
++            write!(output, "\t{extra}").ok()?;
++        }
++        output.push('\n');
++    }
++    Some(output)
++}
++
++fn compact_json(raw: &[u8]) -> Option<Vec<u8>> {
++    let text = std::str::from_utf8(raw).ok()?;
++    if !text
++        .trim_start_matches([' ', '\t', '\r', '\n'])
++        .starts_with(['{', '['])
++    {
++        return None;
++    }
++    // Validate the document without parsing numeric lexemes or collapsing duplicate keys.
++    let mut de = serde_json::Deserializer::from_str(text);
++    serde::de::IgnoredAny::deserialize(&mut de).ok()?;
++    de.end().ok()?;
++
++    let mut output = Vec::with_capacity(raw.len());
++    let (mut quoted, mut escaped) = (false, false);
++    for &byte in raw {
++        if quoted {
++            output.push(byte);
++            if escaped {
++                escaped = false;
++            } else if byte == b'\\' {
++                escaped = true;
++            } else if byte == b'"' {
++                quoted = false;
++            }
++        } else if byte == b'"' {
++            output.push(byte);
++            quoted = true;
++        } else if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
++            output.push(byte);
++        }
++    }
++    if raw.ends_with(b"\n") {
++        output.push(b'\n');
++    }
++    Some(output)
++}
++
++pub fn run(argv: &[OsString]) -> Result<i32> {
++    let (program, args) = argv.split_first().context("expected a command")?;
++    let mut child = program.to_str().map_or_else(
++        || std::process::Command::new(program),
++        utils::resolved_command,
++    );
++    child.args(args);
++    let interactive =
++        io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal();
++    if let Some((_, view)) = view_for_argv(argv)
++        && !interactive
++        && user_env::var("RTK_DISABLED").as_deref() != Some("1")
++    {
++        let visible: Vec<_> = argv.iter().map(|arg| arg.to_string_lossy()).collect();
++        let label = shell::display_command(&visible);
++        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw), &label)
++    } else {
++        Ok(stream::status_to_exit_code(child.status()?))
++    }
++}
++
++#[cfg(test)]
++mod tests;
+--- /dev/null
++++ b/src/core/conservative_view/tests.rs
+@@ -0,0 +1,207 @@
++use super::*;
++
++fn restore_groups(output: Vec<u8>) -> Vec<u8> {
++    let output = String::from_utf8(output).unwrap();
++    let mut lines = output.split_terminator('\n');
++    assert_eq!(
++        lines.next(),
++        Some("Shared prefixes, then original line suffixes:")
++    );
++    let mut restored = String::new();
++    while let Some(group) = lines.next() {
++        let (prefix, count) = group.rsplit_once(" × ").unwrap();
++        let prefix: String = serde_json::from_str(prefix).unwrap();
++        for _ in 0..count.parse().unwrap() {
++            writeln!(restored, "{prefix}{}", lines.next().unwrap()).unwrap();
++        }
++    }
++    restored.into_bytes()
++}
++
++#[test]
++fn plain_status_only_removes_exact_advice() {
++    let state = b"interactive rebase in progress\n  (use \"git rebase --continue\" once conflicts are resolved)\n\tpath-\xff.txt\n\tsubmodule (new commits, modified content)\n";
++    let raw = [STATUS_ADVICE[0], state, STATUS_ADVICE[2], b"\n"].concat();
++    assert_eq!(
++        View::GitStatus.apply(&raw).unwrap(),
++        [state.as_slice(), b"\n"].concat()
++    );
++    assert!(
++        View::GitStatus
++            .apply(&STATUS_ADVICE[0][..STATUS_ADVICE[0].len() - 1])
++            .is_none()
++    );
++}
++
++#[test]
++fn paths_keep_order_duplicates_and_every_match() {
++    let dir = "project/components/repeated/generated";
++    for row in [
++        "file with  spaces.txt\n".repeat(10),
++        "file:38:  expected and exact long trailing text\n".repeat(10),
++    ] {
++        let raw = format!("{dir}/{row}").replace("\n", &format!("\n{dir}/"));
++        let raw = raw.strip_suffix(&format!("{dir}/")).unwrap();
++        let output = View::DirPrefix(dir).apply(raw.as_bytes()).unwrap();
++        let output = String::from_utf8(output).unwrap();
++        let (header, short) = output.split_once('\n').unwrap();
++        assert_eq!(header, format!("Prefix on every following line: {dir}/"));
++        assert_eq!(short, row);
++    }
++    for raw in [
++        b"unexpected row\n".as_slice(),
++        b"x\xff\n",
++        b"path/file\r\n",
++        b"path/missing final LF",
++        "path/unexpected\u{202e}\n".as_bytes(),
++        b"path/file\x00\n",
++    ] {
++        assert!(View::DirPrefix("path").apply(raw).is_none());
++    }
++}
++
++#[test]
++fn git_path_groups_roundtrip() {
++    let prefix = "project/components/repeated/generated/";
++    let raw = format!(
++        "root-file\n{}{prefix}two  spaces\n\"odd\\tname\"\n{prefix}utf8-é\n",
++        format!("{prefix}another-file\n").repeat(12),
++    );
++    let compact = View::GitPaths.apply(raw.as_bytes()).unwrap();
++    let compact = String::from_utf8(compact).unwrap();
++    let mut restored = String::new();
++    let mut directory = "";
++    for row in compact.lines().skip(1) {
++        if let Some(name) = row.strip_prefix('\t') {
++            writeln!(restored, "{directory}{name}").unwrap();
++        } else if row.starts_with('"') {
++            writeln!(restored, "{row}").unwrap();
++        } else {
++            directory = if row == "." { "" } else { row };
++        }
++    }
++    assert_eq!(restored, raw);
++}
++
++#[test]
++fn github_check_links_keep_checks_and_tab_fields() {
++    let prefix = "https://github.example/org/project/actions/runs/123/job/";
++    let mut raw = (0..15)
++        .map(|n| format!("name  {n}\tpass\t7s\t{prefix}{n}\t\n"))
++        .collect::<String>();
++    raw.push_str("skip\tskipping\t0\t\t\n");
++    let compact = View::GhChecks.apply(raw.as_bytes()).unwrap();
++    let compact = String::from_utf8(compact).unwrap();
++    assert!(compact.starts_with(&format!("Shared link prefix (field 4, @/): \"{prefix}\"\n")));
++    assert_eq!(
++        compact
++            .lines()
++            .skip(1)
++            .map(|row| row.replace("\t@/", &format!("\t{prefix}")))
++            .collect::<Vec<_>>(),
++        raw.lines().collect::<Vec<_>>(),
++    );
++    assert!(
++        View::GhChecks
++            .apply(format!("{raw}unexpected\tchanged-state\t\t\n").as_bytes())
++            .is_none()
++    );
++}
++
++#[test]
++fn github_log_groups_keep_failing_lines_and_step_order() {
++    let step = "Build Configurations (A)\tExecute Integration\t";
++    let other = "Build Configurations (A)\tSecond step\t";
++    let raw = format!(
++        "{}{other}2026-03-01T04:05:07Z AssertionError: 5 != 4\ttrace tail\n{step}closing\n",
++        format!("{step}2026-03-01T04:05:06Z  Downloaded\n").repeat(8),
++    );
++    assert_eq!(
++        restore_groups(View::GhLog.apply(raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    assert!(
++        View::GhLog
++            .apply(format!("{raw}unknown field layout\n").as_bytes())
++            .is_none()
++    );
++}
++
++#[test]
++fn api_json_retains_duplicate_keys_and_number_lexemes() {
++    let raw = br#"{  "x" : 9007199254740993123,  "x" : -0.00e+003, "y" : 1e90000, "note" : " two  spaces \u0041 \" exact " }
++"#;
++    let expected = br#"{"x":9007199254740993123,"x":-0.00e+003,"y":1e90000,"note":" two  spaces \u0041 \" exact "}
++"#;
++    assert_eq!(View::Json.apply(raw).unwrap(), expected);
++    for invalid in [
++        b"\x00".as_slice(),
++        b"{}\n{}",
++        b"null\n",
++        b"[1,]",
++        b"{\"x\":NaN}",
++    ] {
++        assert!(View::Json.apply(invalid).is_none());
++    }
++}
++
++#[test]
++fn go_test_only_groups_unambiguous_package_results() {
++    let root = "example.com/large-tree/components/subsystem";
++    let raw = (0..12)
++        .map(|n| format!("ok\t{root}/pkg{n:02}\t0.002s\n"))
++        .collect::<String>();
++    assert_eq!(
++        restore_groups(View::GoTest.apply(raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    for tail in [
++        "coverage: 39% of statements\n",
++        "--- FAIL: TestOne (0.00s)\n",
++        "{\"Action\":\"skip\"}\n",
++    ] {
++        assert!(
++            View::GoTest
++                .apply(format!("{raw}{tail}").as_bytes())
++                .is_none()
++        );
++    }
++}
++
++#[test]
++fn journal_only_groups_identical_consecutive_headers() {
++    let parent = "Dec 07 12:34:56 lab host-service";
++    let raw = format!(
++        "{}{}",
++        format!("{parent}[111]:  sample\n").repeat(14),
++        format!("{parent}[099]: another source\n").repeat(8),
++    );
++    assert_eq!(
++        restore_groups(View::Journal.apply(raw.as_bytes()).unwrap()),
++        raw.as_bytes()
++    );
++    assert!(
++        View::Journal
++            .apply(format!("{raw}-- Boot changed --\n").as_bytes())
++            .is_none()
++    );
++}
++
++#[test]
++fn only_specific_command_shapes_can_choose_a_view() {
++    for command in [
++        &["gh", "api", "graphql"][..],
++        &["gh", "api", "repos/a/b", "-X", "POST"],
++        &["gh", "api", "repos/a/b", "--paginate"],
++        &["gh", "pr", "checks", "0"],
++        &["gh", "run", "view", "3", "--log", "--exit-status"],
++        &["go", "test", "-json", "./..."],
++        &["journalctl", "--no-pager", "-f"],
++        &["rg", "--files", "--hidden"],
++        &["find", ".", "-exec", "echo"],
++        &["git", "status", "--porcelain"],
++        &["git", "diff", "--check"],
++    ] {
++        assert!(select(command[0], &command[1..]).is_none(), "{command:?}");
++    }
++}
