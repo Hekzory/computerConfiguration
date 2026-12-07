@@ -370,11 +370,22 @@ def resolve(link, types):
     return hits[0]
 
 
-def link_receipts(issue, expected):
-    missing = set(expected)
+def link_identity(target, link_type, direction):
+    if link_type["inward"] == link_type["outward"]:
+        direction = "either"
+    return target.casefold(), link_type["name"], direction
+
+
+def link_receipts(issue, resolved):
+    link_types = {link_type["name"]: link_type for _, link_type, _ in resolved}
+    expected = {link_identity(*link) for link in resolved}
+    missing = expected.copy()
     receipts = []
     for link in list_links(issue):
-        identity = (link["target"].casefold(), link["type"], link["direction"])
+        link_type = link_types.get(link["type"])
+        if link_type is None:
+            continue
+        identity = link_identity(link["target"], link_type, link["direction"])
         if identity in expected:
             receipts.append(pick(link, "id", "type", "target", "direction", "relation"))
             missing.discard(identity)
@@ -386,14 +397,15 @@ def link_receipts(issue, expected):
 def add_link(issue, target, t, direction, preview=False):
     inward, outward = (issue, target) if direction == "outward" else (target, issue)
     body = {"type": {"name": t["name"]}, "inwardIssue": {"key": inward}, "outwardIssue": {"key": outward}}
-    exists = any(link["target"].casefold() == target.casefold() and link["type"] == t["name"]
-                 and link["direction"] == direction for link in list_links(issue))
+    expected = link_identity(target, t, direction)
+    exists = any(link["type"] == t["name"] and link_identity(link["target"], t, link["direction"]) == expected
+                 for link in list_links(issue))
     result = {"issue": issue, "relation": t[direction], "target": target, "reverse_relation":
               t["inward" if direction == "outward" else "outward"], "exists": exists}
     if preview or exists:
         return result
     client().request("POST", f"{API}/issueLink", body=body)
-    return verified({**result, "created": True}, lambda: link_receipts(issue, {(target.casefold(), t["name"], direction)}))
+    return verified({**result, "created": True}, lambda: link_receipts(issue, [(target, t, direction)]))
 
 
 @mcp.tool(annotations=write)
@@ -466,8 +478,7 @@ def create_issue(project: str, summary: str, issue_type: str = "Task", descripti
                 outcome = {"target": target, "relation": t[direction], "type": t["name"], "error": str(exc)}
             result["links"].append(outcome)
     if resolved:
-        expected = {(target.casefold(), t["name"], direction) for target, t, direction in resolved}
-        return verified(result, lambda: link_receipts(key, expected))
+        return verified(result, lambda: link_receipts(key, resolved))
     return result
 
 
@@ -506,10 +517,30 @@ def edit_comment(issue: str, comment_id: str, text: str, preview: bool = True, f
     return write_comment(issue, text, comment_id, preview, force_markup)
 
 
+def resolution_id(resolution, allowed):
+    if not allowed:
+        raise JiraError("No resolutions are available for this transition.")
+    matches = []
+    if resolution is not None:
+        value = str(resolution)
+        for choice in allowed:
+            if str(choice["id"]) == value:
+                return choice["id"]
+        matches = [choice for choice in allowed if choice["name"] == value]
+        if not matches:
+            matches = [choice for choice in allowed if choice["name"].casefold() == value.casefold()]
+        if len(matches) == 1:
+            return matches[0]["id"]
+    options = ", ".join(f"{choice['name']} ({choice['id']})" for choice in matches or allowed)
+    if matches:
+        raise JiraError(f"Ambiguous resolution {resolution!r}. Choose a resolution ID: {options}")
+    raise JiraError(f"Allowed resolutions: {options}")
+
+
 @mcp.tool(annotations=write)
-def transition_issue(issue: str, transition: str, resolution: str | None = None, comment: str | None = None,
+def transition_issue(issue: str, transition: str, resolution: str | int | None = None, comment: str | None = None,
                      preview: bool = True, force_markup: bool = False) -> Json:
-    """Apply a transition by ID or name and validate the resolution against its screen."""
+    """Apply a transition by ID or name. Use a resolution ID or an unambiguous name from its screen."""
     options = list_transitions(issue, field_id="resolution")
     match = next((t for t in options if transition.casefold() in (str(t["id"]), t["name"].casefold())), None)
     if not match:
@@ -517,13 +548,7 @@ def transition_issue(issue: str, transition: str, resolution: str | None = None,
     field = match.get("fields", {}).get("resolution", {})
     body = {"transition": {"id": match["id"]}}
     if resolution is not None or field.get("required"):
-        allowed = field.get("allowedValues", [])
-        choice = next((v for v in allowed if v["name"] == resolution), None)
-        if choice is None and resolution:
-            choice = next((v for v in allowed if v["name"].casefold() == resolution.casefold()), None)
-        if not choice:
-            raise JiraError("Allowed resolutions: " + ", ".join(v["name"] for v in allowed))
-        body["fields"] = {"resolution": {"id": choice["id"]}}
+        body["fields"] = {"resolution": {"id": resolution_id(resolution, field.get("allowedValues", []))}}
     warnings = validate_text(comment, force_markup, preview)
     if comment:
         body["update"] = {"comment": [{"add": {"body": comment}}]}
