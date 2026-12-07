@@ -58,16 +58,13 @@ class Gate(unittest.TestCase):
             "if sys.argv[1:4] == ['hook', 'view-key', '--']:\n"
             "    if os.environ.get('FIXTURE_LEGACY_RTK') == '1': sys.exit(2)\n"
             "    args = sys.argv[4:]\n"
-            "    key = keys.get(' '.join(args))\n"
+            "    key = os.environ.get('FIXTURE_VIEW_KEY') or keys.get(' '.join(args))\n"
             "    if key is None: sys.exit(1)\n"
             "    if '<directory>' in key and not Path('src' if 'src' in args else '.').is_dir(): sys.exit(1)\n"
             "    print(key)\n"
             "elif sys.argv[1:3] == ['view', '--']:\n"
             "    os.execv(sys.argv[3], sys.argv[3:])\n"
-            "else:\n"
-            "    assert sys.argv[1:5] == ['hook', 'check', '--agent', 'codex']\n"
-            "    assert sys.argv[5] == '--'\n"
-            "    print(os.environ.get('FIXTURE_REWRITE', 'rtk ' + sys.argv[6]))\n"
+            "else: sys.exit(2)\n"
         )
         self.binary.chmod(0o700)
         self.project = self.root / "project"
@@ -75,7 +72,7 @@ class Gate(unittest.TestCase):
         (self.project / "src").mkdir()
         (self.project / "file").touch()
 
-    def invoke(self, command, *, tool="Bash", replacement=None, raw=False, legacy=False, **tool_input):
+    def invoke(self, command, *, tool="Bash", raw=False, legacy=False, **tool_input):
         data = {
             "cwd": str(self.project),
             "hook_event_name": "PreToolUse",
@@ -85,8 +82,6 @@ class Gate(unittest.TestCase):
         env = os.environ.copy()
         if legacy:
             env["FIXTURE_LEGACY_RTK"] = "1"
-        if replacement is not None:
-            env["FIXTURE_REWRITE"] = replacement
         result = subprocess.run(
             [sys.executable, self.script, self.binary], cwd=self.root, env=env,
             input=json.dumps(data), text=True, capture_output=True, check=True, timeout=5,
@@ -175,10 +170,19 @@ class Gate(unittest.TestCase):
         self.binary.unlink()
         self.assertIsNone(self.invoke("git status"))
 
-    def test_explicit_stock_rule_checks_the_rewrite(self):
+    def test_filter_may_not_reuse_an_allowlist_key_for_unapproved_arguments(self):
+        for command, key in (
+            ("git push", "git status"),
+            ("gh pr checks 123 --watch", "gh pr checks <number>"),
+            ("rg --files --hidden", "rg --files <directory>"),
+        ):
+            with self.subTest(command=command), patch.dict(os.environ, {"FIXTURE_VIEW_KEY": key}):
+                self.assertIsNone(self.invoke(command))
+
+    def test_missing_native_filter_leaves_an_explicit_command_alone(self):
         self.policy.write_text('["git diff --stat"]')
-        self.assertEqual(self.invoke("git diff --stat"), [str(self.binary), "git", "diff", "--stat"])
-        self.assertIsNone(self.invoke("git diff --stat", replacement="rtk git diff --stat && true"))
+        self.assertIsNone(self.invoke("git diff --stat"))
+
 
     def test_stock_rtk_does_not_fall_back_to_its_builtin_filter(self):
         self.assertIsNone(self.invoke("git status", legacy=True))

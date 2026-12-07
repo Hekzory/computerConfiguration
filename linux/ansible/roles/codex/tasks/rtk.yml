@@ -36,6 +36,24 @@
     - .codex/hooks/gate
     - .config/rtk
 
+- name: Codex - create the system RTK configuration directory
+  ansible.builtin.file:
+    path: /etc/rtk
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Codex - install the native RTK filter definitions
+  ansible.builtin.copy:
+    src: rtk-native/filters.toml
+    dest: /etc/rtk/filters.toml
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      /usr/bin/python3 -c 'import sys,tomllib; tomllib.loads(open(sys.argv[1]).read())' %s
+
 - name: Codex - install the RTK command gate
   ansible.builtin.copy:
     src: pretool-rtk.py

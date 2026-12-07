@@ -42,7 +42,10 @@ jobs:
           source linux/ansible/roles/codex/files/rtk-native/source.env
           rustup toolchain install "$RTK_RUST_VERSION" --profile minimal --target "$RTK_TARGET"
       - name: Build and verify the patched OSS binary
+        env:
+          RTK_TEST_SYSTEM_FILTERS: '1'
         run: |
+          sudo install -Dm644 linux/ansible/roles/codex/files/rtk-native/filters.toml /etc/rtk/filters.toml
           bash linux/ansible/roles/codex/files/rtk-native/build.sh "$RTK_TARGET" "$RUNNER_TEMP/rtk"
       - uses: actions/upload-artifact@v7
         with:

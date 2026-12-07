@@ -12,6 +12,24 @@ ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
 SIMPLE_COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: [A-Za-z0-9_./:=,+%@-]+)*")
 
 
+PLACEHOLDERS = {
+    "<number>": re.compile(r"[1-9][0-9]*"),
+    "<word>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*"),
+    "<directory>": re.compile(r"[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*"),
+    "<endpoint>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*"),
+}
+
+
+def matches_allowlist_key(argv, key):
+    parts = key.split()
+    if len(parts) != len(argv):
+        return False
+    return all(
+        PLACEHOLDERS[part].fullmatch(arg) if part in PLACEHOLDERS else part == arg
+        for part, arg in zip(parts, argv)
+    )
+
+
 def view_command(binary, command, program):
     binary = shlex.quote(binary)
     args = command[len(program):]
@@ -68,13 +86,10 @@ def main():
             capture_output=True, text=True, timeout=1,
         )
         if result.returncode == 0:
-            if result.stdout.rstrip("\n") not in approved and command not in approved:
+            key = result.stdout.rstrip("\n")
+            if command not in approved and (key not in approved or not matches_allowlist_key([program, *args], key)):
                 return
             updated = view_command(binary, command, program)
-        elif result.returncode == 1 and command in approved:
-            updated = stock_command(binary, command)
-            if updated is None:
-                return
         else:
             return
 
@@ -84,21 +99,6 @@ def main():
         "permissionDecision": "allow",
         "updatedInput": tool_input,
     }}))
-
-
-def stock_command(binary, command):
-    result = subprocess.run(
-        [binary, "hook", "check", "--agent", "codex", "--", command],
-        capture_output=True,
-        text=True,
-        timeout=1,
-    )
-    replacement = result.stdout.rstrip("\n")
-    prefix = "rtk "
-    if (result.returncode or not replacement.startswith(prefix)
-            or not SIMPLE_COMMAND.fullmatch(replacement)):
-        return
-    return shlex.join([binary, *replacement.removeprefix(prefix).split()])
 
 
 if __name__ == "__main__":
