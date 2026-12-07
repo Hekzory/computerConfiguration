@@ -8,19 +8,40 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from client import Client, MetricsError, discovery_params, label_route, range_params, timestamp
+from client import (
+    EXTRA_SCOPE_KEYS,
+    MAX_POINTS_PER_SERIES,
+    SCOPE_KEYS,
+    Client,
+    MetricsError,
+    discovery_params,
+    label_route,
+    range_params,
+    timestamp,
+)
 from results import expire_results
-from views import deliver, discovery_result, query_result
+from views import MAX_INLINE_BYTES, deliver, discovery_result, query_result
 
 mcp = MCPServer("victoriametrics", subscriptions=False, log_level="WARNING",
                 cache_hints={"tools/list": CacheHint(ttl_ms=300_000, scope="private")})
 read = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 client = Client()
 Json = dict[str, Any]
-Scope = Annotated[dict[str, str], Field(min_length=1, max_length=8)]
+Scope = Annotated[dict[str, str], Field(
+    min_length=1,
+    max_length=8,
+    description=f"Use exact values. Include at least one of {', '.join(sorted(SCOPE_KEYS))}. "
+                f"You can also include {', '.join(sorted(EXTRA_SCOPE_KEYS))}. "
+                "Put other labels in the query or match selectors.",
+)]
 Expression = Annotated[str, Field(min_length=1, max_length=8192)]
 Timestamp = Annotated[str, Field(min_length=1, max_length=40)] | int
-Step = Annotated[int, Field(ge=1, le=86400)]
+Step = Annotated[int, Field(
+    ge=1,
+    le=86400,
+    description=f"Step in seconds. Choose a step that yields at most {MAX_POINTS_PER_SERIES} points "
+                "per series, counting the first point. Increase the step for longer ranges.",
+)]
 DEFAULT_TIMEOUT_SECONDS = 8
 MAX_TIMEOUT_SECONDS = 10
 Timeout = Annotated[int, Field(
@@ -32,7 +53,10 @@ Timeout = Annotated[int, Field(
 Selectors = Annotated[tuple[Annotated[str, Field(min_length=1, max_length=2048)], ...], Field(max_length=8)]
 Limit = Annotated[int, Field(ge=1, le=500)]
 Profile = Annotated[str, Field(min_length=1, max_length=64)] | None
-Delivery = Literal["auto", "inline", "file"]
+Delivery = Annotated[Literal["auto", "inline", "file"], Field(
+    description=f"Use auto (default) to return a file when the result exceeds {MAX_INLINE_BYTES // 1024} KiB. "
+                "Use file to always return a local JSON file. Use inline only for small results.",
+)]
 
 
 @mcp.tool(annotations=read)
