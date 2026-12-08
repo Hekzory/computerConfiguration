@@ -41,6 +41,9 @@ EXAMPLES = {
     "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
     "glab api <endpoint>": "glab api projects/123",
     "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
+    "rg --files <file-options>": "rg --files --hidden -g '!*.lock' project/components/generated",
+    "rg -l <pattern> <directory>": "rg -l 'word|term' project/components/generated",
+    "rg -n <pattern> <directory>": "rg -n 'word|term' project/components/generated",
     "git ls-files -- <directory>...": "git ls-files -- project/components/generated docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD project/components/generated docs",
@@ -160,7 +163,7 @@ def main():
             ["go", "test", "-json", "./..."], ["journalctl", "--no-pager", "-f"],
             ["go", "test", "-race", "./...", "-exec", "true"],
             ["journalctl", "--no-pager", "-n", "40", "--follow"],
-            ["find", ".", "-type", "f", "-delete"],
+            ["rg", "--files", "-0"], ["find", ".", "-type", "f", "-delete"],
             ["git", "diff", "--name-only", "-z", "HEAD"],
             ["rg", "--files", "missing"], ["git", "status", "--porcelain"],
         ):
@@ -188,6 +191,9 @@ def main():
              "journalctl <tail-options>"),
             (["journalctl", "-b", "--no-pager", "-n", "40", "--grep=GPU reset|i915"],
              "journalctl <tail-options>"),
+            (["rg", "--files"], "rg --files <file-options>"),
+            (["rg", "--files", "project", "--glob=!*.lock", "--max-depth", "3"],
+             "rg --files <file-options>"),
         ):
             selected = run("hook", "view-key", "--", *argv)
             assert (selected.returncode, selected.stdout.decode().strip()) == (0, key), selected

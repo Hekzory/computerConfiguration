@@ -32,6 +32,12 @@ LITERAL_VALUE = re.compile(r"[A-Za-z0-9_./:@+^\[][ -~]*")
 # These are checked independently of the selected TOML filter. A custom
 # filter must not be able to reuse a bundled key to approve another command.
 OPTION_FORMS = {
+    "rg --files <file-options>": (
+        {"--hidden", "--no-ignore", "--no-ignore-vcs"},
+        {**dict.fromkeys(("-g", "--glob", "--iglob"), PLACEHOLDERS["<glob>"]),
+         "--max-depth": PLACEHOLDERS["<depth>"]},
+        PLACEHOLDERS["<directory>"],
+    ),
     "go test <test-options>": (
         {"-race", "-short", "-failfast"},
         {**dict.fromkeys(("-count", "-p"), PLACEHOLDERS["<number>"]),

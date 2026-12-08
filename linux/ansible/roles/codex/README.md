@@ -173,7 +173,8 @@ standalone Bash commands.
 
 | Commands | Output change |
 | --- | --- |
-| `rg --files <directory>`, `rg -l/-n <word> <directory>`, `grep -Rn <word> <directory>`, and `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. These forms take one existing directory. |
+| `rg --files` with optional roots, glob filters, or `--max-depth` | Groups consecutive paths by directory. A single directory argument still uses the shared prefix view. |
+| `rg -l/-n <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
 | `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
 | `git ls-tree -r --name-only`, `git ls-files`, `git diff --name-only`, and `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. Selected forms accept explicit revisions, paths, or the existing staged and untracked flags. |
 | `gh pr checks <number>` | Abbreviates a shared URL prefix. Every check remains in the output. |

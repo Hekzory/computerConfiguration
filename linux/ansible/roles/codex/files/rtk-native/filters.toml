@@ -212,6 +212,38 @@ allowlist_key = "journalctl --no-pager -n <number>"
 kind = "group-prefixes"
 pattern = '^(?P<prefix>(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) [A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: )'
 
+[filters.rg-file-options]
+match_command = '^rg --files(?: (?:--hidden|--no-ignore(?:-vcs)?|(?:-g|--i?glob)(?:=| )[A-Za-z0-9_./!*?\[\]{}@%+,=:][A-Za-z0-9_./!*?\[\]{}@%+,=:-]*|--max-depth(?:=| )[0-9]+|[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*))*$'
+exclude_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-file-options.view]
+allowlist_key = "rg --files <file-options>"
+
+[filters.rg-file-options.view.operation]
+kind = "group-paths"
+
+[filters.rg-match-files-pattern]
+match_command = '^rg -l [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+exclude_command = '^rg -l [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-files-pattern.view]
+allowlist_key = "rg -l <pattern> <directory>"
+
+[filters.rg-match-files-pattern.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.rg-match-lines-pattern]
+match_command = '^rg -n [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+exclude_command = '^rg -n [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-lines-pattern.view]
+allowlist_key = "rg -n <pattern> <directory>"
+
+[filters.rg-match-lines-pattern.view.operation]
+kind = "directory-prefix"
+argument = 3
+
 [filters.git-index-paths]
 match_command = '^git ls-files -- [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*(?: [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*)*$'
 
