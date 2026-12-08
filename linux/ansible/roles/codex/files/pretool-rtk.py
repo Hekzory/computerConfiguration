@@ -9,7 +9,11 @@ import subprocess
 import sys
 
 ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
-SIMPLE_COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: [A-Za-z0-9_./:=,+%@-]+)*")
+# Unquoted words keep the old alphabet. Single quotes add literal expressions
+# and globs without enabling any Bash expansions or command operators.
+SIMPLE_COMMAND = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: (?:[A-Za-z0-9_./:=,+%@-]|'[^'\x00-\x1f\x7f]*')+)*"
+)
 
 
 PLACEHOLDERS = {
@@ -17,11 +21,76 @@ PLACEHOLDERS = {
     "<word>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*"),
     "<directory>": re.compile(r"[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*"),
     "<endpoint>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.%+,=-]*)*"),
+    "<revision>": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*"),
+    "<glob>": re.compile(r"[A-Za-z0-9_./!*?\[\]{}@%+,=:][A-Za-z0-9_./!*?\[\]{}@%+,=:-]*"),
+    "<pattern>": re.compile(r"[A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]*"),
+    "<depth>": re.compile(r"[0-9]+"),
+}
+PACKAGE = re.compile(r"(?:\.(?:/[A-Za-z0-9_./-]+)?|[A-Za-z0-9_][A-Za-z0-9_./-]*/[A-Za-z0-9_./-]+)")
+LITERAL_VALUE = re.compile(r"[A-Za-z0-9_./:@+^\[][ -~]*")
+
+# These are checked independently of the selected TOML filter. A custom
+# filter must not be able to reuse a bundled key to approve another command.
+OPTION_FORMS = {
+    "go test <test-options>": (
+        {"-race", "-short", "-failfast"},
+        {**dict.fromkeys(("-count", "-p"), PLACEHOLDERS["<number>"]),
+         "-run": PLACEHOLDERS["<pattern>"], "-timeout": re.compile(r"(?:[0-9]+(?:ns|us|ms|s|m|h))+")},
+        PACKAGE,
+    ),
+    "journalctl <tail-options>": (
+        {"--no-pager", "-b", "-k", "--user", "--system"},
+        {**dict.fromkeys(("-n", "--lines"), PLACEHOLDERS["<number>"]),
+         **dict.fromkeys(("-u", "--unit"), re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*")),
+         **dict.fromkeys(("--since", "--until", "-g", "--grep"), LITERAL_VALUE),
+         "-o": re.compile(r"short(?:-iso(?:-precise)?)?")},
+        None,
+    ),
 }
 
 
+def matches_option_form(argv, key):
+    *prefix, _ = key.split()
+    if argv[:len(prefix)] != prefix:
+        return False
+    flags, values, positional = OPTION_FORMS[key]
+    seen = set()
+    args = iter(argv[len(prefix):])
+    for arg in args:
+        if not arg.startswith("-") and positional and positional.fullmatch(arg):
+            continue
+        option, equals, value = arg.partition("=")
+        if option in values:
+            value = value if equals else next(args, "")
+            if not values[option].fullmatch(value):
+                return False
+        elif arg not in flags:
+            return False
+        seen.add(option)
+    if prefix == ["journalctl"]:
+        return "--no-pager" in seen and bool(seen & {"-n", "--lines"})
+    return True
+
+
 def matches_allowlist_key(argv, key):
+    if key in OPTION_FORMS:
+        return matches_option_form(argv, key)
+    if key == "git diff --name-only <revisions-and-paths>":
+        if argv[:3] != ["git", "diff", "--name-only"]:
+            return False
+        args = argv[3:]
+        boundary = args.index("--") if "--" in args else len(args)
+        return (
+            boundary in (1, 2)
+            and all(PLACEHOLDERS["<revision>"].fullmatch(arg) for arg in args[:boundary])
+            and all(PLACEHOLDERS["<directory>"].fullmatch(arg) for arg in args[boundary + 1:])
+        )
     parts = key.split()
+    repeat = parts[-1].removesuffix("...") if parts and parts[-1].endswith(">...") else None
+    if repeat:
+        if len(argv) < len(parts):
+            return False
+        parts = parts[:-1] + [repeat] * (len(argv) - len(parts) + 1)
     if len(parts) != len(argv):
         return False
     return all(
@@ -62,7 +131,7 @@ def main():
     binary = sys.argv[1]
     if not os.access(binary, os.X_OK):
         return
-    program, *args = command.split()
+    program, *args = shlex.split(command)
     custom = next((entry for entry in approved
                    if isinstance(entry, dict) and entry.get("command") == command), None)
     if custom is not None:

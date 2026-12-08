@@ -35,6 +35,15 @@ EXAMPLES = {
     "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
     "glab api <endpoint>": "glab api projects/123",
     "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
+    "git ls-files -- <directory>...": "git ls-files -- src docs",
+    "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
+    "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD src docs",
+    "git diff --name-only <revisions-and-paths>": "git diff --name-only master HEAD -- src",
+    "find <directory> -maxdepth <depth> -type f": "find src -maxdepth 2 -type f",
+    "find <directory> -name <glob> -type f": "find src -name '*.txt' -type f",
+    "find <directory> -type f -name <glob>": "find src -type f -name '*.txt'",
+    "go test <test-options>": "go test -race ./...",
+    "journalctl <tail-options>": "journalctl -b -k --since '3 minutes ago' --no-pager -n 45 -g 'usb|Bluetooth' -o short-iso",
 }
 
 
@@ -50,6 +59,7 @@ class Gate(unittest.TestCase):
         self.binary = self.root / "rtk"
         rules = json.loads(self.policy.read_text())
         keys = {EXAMPLES.get(key, key): key for key in rules}
+        keys = {" ".join(shlex.split(command)): key for command, key in keys.items()}
         keys["rg --files ."] = "rg --files <directory>"
         self.binary.write_text(
             "#!/usr/bin/env python3\n"
@@ -103,7 +113,7 @@ class Gate(unittest.TestCase):
         env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RTK_DISABLED": "0"}
         for policy in json.loads(self.policy.read_text()):
             command = EXAMPLES.get(policy, policy)
-            program, *args = command.split()
+            program, *args = shlex.split(command)
             tool_path = bin_dir / program
             tool_path.write_text("#!/usr/bin/env python3\nimport sys, json\nprint(json.dumps(sys.argv[1:]))\n")
             tool_path.chmod(0o700)
@@ -176,6 +186,13 @@ class Gate(unittest.TestCase):
             ("git push", "git status"),
             ("gh pr checks 123 --watch", "gh pr checks <number>"),
             ("rg --files --hidden", "rg --files <directory>"),
+            ("go test -race ./... -exec true", "go test <test-options>"),
+            ("go test -run -c ./...", "go test <test-options>"),
+            ("journalctl --no-pager -n 40 -f", "journalctl <tail-options>"),
+            ("journalctl -n 40", "journalctl <tail-options>"),
+            ("journalctl --no-pager --since today", "journalctl <tail-options>"),
+            ("find src -name 'x' -delete", "find <directory> -name <glob> -type f"),
+            ("git diff --name-only -z HEAD", "git diff --name-only <revisions-and-paths>"),
         ):
             with self.subTest(command=command), patch.dict(os.environ, {"FIXTURE_VIEW_KEY": key}):
                 self.assertIsNone(self.invoke(command))
@@ -283,6 +300,30 @@ class Configuration(unittest.TestCase):
             self.assertTrue(path.is_symlink())
         self.assertFalse((self.home / ".local/share/rtk/trusted_filters.json").exists())
 
+    def test_native_policy_upgrade_requires_previous_trust(self):
+        defaults = FILES / "rtk-native/filters.toml"
+        legacy = FILES / "rtk-filters.toml"
+        path = self.home / ".config/rtk/filters.toml"
+        store = self.home / ".local/share/rtk/trusted_filters.json"
+        previous = "schema_version = 1\n# Previous bundled filters\n"
+        old_digest = sha256(previous.encode()).hexdigest()
+        new_digest = sha256(defaults.read_bytes()).hexdigest()
+        key = str(path)
+        path.parent.mkdir(parents=True)
+        store.parent.mkdir(parents=True)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}), \
+             patch.object(configure, "PREVIOUS_FILTERS_SHA256", old_digest):
+            for digest, upgraded in ((None, False), (old_digest, True), (new_digest, True)):
+                with self.subTest(digest=digest):
+                    path.write_text(previous)
+                    store.write_text(json.dumps({"version": 1, "trusted": (
+                        {key: {"sha256": digest, "trusted_at": "2026-01-01T00:00:00Z"}} if digest else {}
+                    )}))
+                    self.assertEqual(configure.configure_filters(self.home, defaults, legacy), upgraded)
+                    self.assertEqual(path.read_text(), defaults.read_text() if upgraded else previous)
+                    entries = json.loads(store.read_text())["trusted"]
+                    self.assertEqual(entries.get(key, {}).get("sha256"), new_digest if upgraded else None)
+
     def test_allowlist_is_seeded_and_legacy_default_is_upgraded(self):
         path = self.home / "rtk-allowlist.json"
         defaults = FILES / path.name
@@ -302,6 +343,16 @@ class Configuration(unittest.TestCase):
                 path.write_text(value)
                 self.assertFalse(configure.configure_allowlist(path, FILES / path.name))
                 self.assertEqual(path.read_text(), value)
+
+    def test_upgrades_previous_native_allowlist(self):
+        path = self.home / "rtk-allowlist.json"
+        defaults = FILES / path.name
+        previous = ["git status", "go test ./..."]
+        digest = sha256(json.dumps(previous, separators=(",", ":")).encode()).hexdigest()
+        path.write_text(json.dumps(previous, indent=4))
+        with patch.object(configure, "PREVIOUS_ALLOWLIST_SHA256", digest):
+            self.assertTrue(configure.configure_allowlist(path, defaults))
+        self.assertEqual(path.read_bytes(), defaults.read_bytes())
 
     def test_migrates_history_once_and_keeps_user_toml(self):
         config = self.home / ".config/rtk/config.toml"
