@@ -99,6 +99,10 @@ LEGACY_ALLOWLIST = [
     "gh pr checks <number>",
     "rg --files <directory>",
 ]
+# Fingerprints of the first installed native policy. Advance only untouched
+# defaults when shipping additional views.
+PREVIOUS_ALLOWLIST_SHA256 = "06d3f7024f2c69857bfc13c20d22be57dab1795c717cd2eedfd0a06d8f429d33"
+PREVIOUS_FILTERS_SHA256 = "17b03a1fbead55519757042f493b690b084bcff19d675186413863771a1ac9f8"
 
 
 def configure_allowlist(path, defaults):
@@ -108,7 +112,9 @@ def configure_allowlist(path, defaults):
     original = read_config(path)
     if path.exists():
         try:
-            if json.loads(original) != LEGACY_ALLOWLIST:
+            document = json.loads(original)
+            fingerprint = sha256(json.dumps(document, separators=(",", ":")).encode()).hexdigest()
+            if document != LEGACY_ALLOWLIST and fingerprint != PREVIOUS_ALLOWLIST_SHA256:
                 return False
         except ValueError:
             return False
@@ -142,9 +148,13 @@ def configure_filters(home, defaults, legacy):
         return False
 
     original = read_config(path)
-    if path.exists() and original != legacy.read_text():
-        return False
     desired = defaults.read_text()
+    if original == desired:
+        return False
+    previous_digest = sha256(original.encode()).hexdigest()
+    upgrades_native = previous_digest == PREVIOUS_FILTERS_SHA256
+    if path.exists() and original != legacy.read_text() and not upgrades_native:
+        return False
     tomllib.loads(desired)
     digest = sha256(desired.encode()).hexdigest()
 
@@ -154,7 +164,10 @@ def configure_filters(home, defaults, legacy):
     previous = read_config(store)
     trust = json.loads(previous) if previous else {"version": 1, "trusted": {}}
     key = str(path.resolve())
-    if trust["trusted"].get(key, {}).get("sha256") != digest:
+    trusted_digest = trust["trusted"].get(key, {}).get("sha256")
+    if upgrades_native and trusted_digest not in (previous_digest, digest):
+        return False
+    if trusted_digest != digest:
         trust["trusted"][key] = {
             "sha256": digest,
             "trusted_at": datetime.now(timezone.utc).isoformat(),
