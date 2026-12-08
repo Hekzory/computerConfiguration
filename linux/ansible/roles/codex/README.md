@@ -173,17 +173,19 @@ standalone Bash commands.
 
 | Commands | Output change |
 | --- | --- |
-| `rg --files <directory>`, `rg -l/-n <word> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` | Prints the shared directory prefix once. One existing directory and one unquoted word, where applicable. |
+| `rg --files` with optional roots, glob filters, or `--max-depth` | Groups consecutive paths by directory. A single directory argument still uses the shared prefix view. |
+| `rg -l/-n <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
 | `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
-| `git ls-tree -r --name-only HEAD`, `git ls-files` and its untracked view, `git diff --name-only` and its staged view, `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. |
+| `git ls-tree -r --name-only`, `git ls-files`, `git diff --name-only`, and `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. Selected forms accept explicit revisions, paths, or the existing staged and untracked flags. |
 | `gh pr checks <number>` | Abbreviates a shared URL prefix. Every check remains in the output. |
 | `git status` | Omits four exact English staging and restore hints. |
 | `gh api <endpoint>`, optionally with `--paginate --slurp`, and `glab api <endpoint>` | Compacts a single validated JSON object or array while keeping its original JSON tokens. These shapes use the default GET method. |
-| `go test`, `go test ./...` | Groups recognized package results by shared import path. |
-| `journalctl --no-pager -n <number>` | Groups consecutive lines with the same timestamp, host and source prefix. |
+| `go test` with package paths and selected flags including `-race`, `-count` and `-run` | Groups recognized package results by shared import path. |
+| `journalctl --no-pager -n <number>` with optional boot, unit, time range, or message filters | Groups consecutive lines with the same timestamp, host and source prefix. |
 
-Numbers in these shapes are positive decimal integers. See
-[`files/rtk-allowlist.json`](files/rtk-allowlist.json) for the exact rules.
+The hook accepts bare arguments from its restricted alphabet and static
+single-quoted arguments. See [`files/rtk-allowlist.json`](files/rtk-allowlist.json)
+and [`files/pretool-rtk.py`](files/pretool-rtk.py) for the accepted forms.
 Recognized views buffer up to 2 MiB of stdout and forward stderr as it arrives.
 They replay original stdout on nonzero exit, diagnostics, unexpected output or
 a larger stream. Short outputs with little to gain keep their original layout.
