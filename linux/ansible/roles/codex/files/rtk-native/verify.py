@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -40,6 +41,18 @@ EXAMPLES = {
     "gh api <endpoint> --paginate --slurp": "gh api repos/owner/project --paginate --slurp",
     "glab api <endpoint>": "glab api projects/123",
     "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
+    "rg --files <file-options>": "rg --files --hidden -g '!*.lock' project/components/generated",
+    "rg -l <pattern> <directory>": "rg -l 'word|term' project/components/generated",
+    "rg -n <pattern> <directory>": "rg -n 'word|term' project/components/generated",
+    "git ls-files -- <directory>...": "git ls-files -- project/components/generated docs",
+    "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
+    "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD project/components/generated docs",
+    "git diff --name-only <revisions-and-paths>": "git diff --name-only master HEAD -- project/components/generated",
+    "find <directory> -maxdepth <depth> -type f": "find project/components/generated -maxdepth 2 -type f",
+    "find <directory> -name <glob> -type f": "find project/components/generated -name '*.txt' -type f",
+    "find <directory> -type f -name <glob>": "find project/components/generated -type f -name '*.txt'",
+    "go test <test-options>": "go test -race ./...",
+    "journalctl <tail-options>": "journalctl -b -k --since '3 minutes ago' --no-pager -n 45 -g 'usb|Bluetooth' -o short-iso",
 }
 
 ROOT_PATH = b"project/components/generated/"
@@ -59,6 +72,7 @@ JOURNAL = b"Dec 07 12:34:56 lab service[111]: result accepted\n" * 10
 TOOL = """#!/usr/bin/env python3
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 Path(os.environ["RTK_TEST_CALLS"]).open("ab").write(b"x")
@@ -147,11 +161,15 @@ def main():
         for argv in (
             ["gh", "api", "GraphQL"], ["gh", "api", "repos/a/b", "-X", "POST"],
             ["go", "test", "-json", "./..."], ["journalctl", "--no-pager", "-f"],
+            ["go", "test", "-race", "./...", "-exec", "true"],
+            ["journalctl", "--no-pager", "-n", "40", "--follow"],
+            ["rg", "--files", "-0"], ["find", ".", "-type", "f", "-delete"],
+            ["git", "diff", "--name-only", "-z", "HEAD"],
             ["rg", "--files", "missing"], ["git", "status", "--porcelain"],
         ):
             assert run("hook", "view-key", "--", *argv).returncode == 1, argv
         for key in policy:
-            argv = EXAMPLES.get(key, key).split()
+            argv = shlex.split(EXAMPLES.get(key, key))
             tool = tools / argv[0]
             if not tool.exists():
                 tool.write_text(TOOL)
@@ -166,6 +184,27 @@ def main():
         gain = json.loads(run("gain", "--all", "--format", "json").stdout)["summary"]
         assert gain["total_commands"] == len(policy) and gain["total_saved"] > 0, gain
         assert calls.stat().st_size == len(policy), "some commands ran more than once"
+        for argv, key in (
+            (["go", "test", "-race", "-count=1", "./..."], "go test <test-options>"),
+            (["go", "test", "-run", "^(TestOne|TestTwo)$", "./pkg"], "go test <test-options>"),
+            (["journalctl", "--user", "-u", "example.service", "--no-pager", "--lines=40"],
+             "journalctl <tail-options>"),
+            (["journalctl", "-b", "--no-pager", "-n", "40", "--grep=GPU reset|i915"],
+             "journalctl <tail-options>"),
+            (["rg", "--files"], "rg --files <file-options>"),
+            (["rg", "--files", "project", "--glob=!*.lock", "--max-depth", "3"],
+             "rg --files <file-options>"),
+        ):
+            selected = run("hook", "view-key", "--", *argv)
+            assert (selected.returncode, selected.stdout.decode().strip()) == (0, key), selected
+        packages = ["go", "test", "-race", "./..."]
+        for raw, status, diagnostic in (
+            (GO_RESULTS + b"FAIL\texample.com/large-tree/failing\n", "1", b""),
+            (GO_RESULTS, "0", b"race detector diagnostic\n"),
+            (GO_RESULTS + b"additional format\n", "0", b""),
+        ):
+            result = invoke(packages, raw, diagnostic, status)
+            assert (result.returncode, result.stdout, result.stderr) == (int(status), raw, diagnostic)
         for code, warning in (("8", b""), ("0", b"warning\xff\n")):
             view = invoke(["git", "status"], GIT_STATUS, warning, code)
             assert (view.returncode, view.stdout, view.stderr) == (int(code), GIT_STATUS, warning)

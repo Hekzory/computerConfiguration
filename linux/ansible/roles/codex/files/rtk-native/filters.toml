@@ -211,3 +211,124 @@ allowlist_key = "journalctl --no-pager -n <number>"
 [filters.journal-tail.view.operation]
 kind = "group-prefixes"
 pattern = '^(?P<prefix>(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) [A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: )'
+
+[filters.rg-file-options]
+match_command = '^rg --files(?: (?:--hidden|--no-ignore(?:-vcs)?|(?:-g|--i?glob)(?:=| )[A-Za-z0-9_./!*?\[\]{}@%+,=:][A-Za-z0-9_./!*?\[\]{}@%+,=:-]*|--max-depth(?:=| )[0-9]+|[A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*))*$'
+exclude_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-file-options.view]
+allowlist_key = "rg --files <file-options>"
+
+[filters.rg-file-options.view.operation]
+kind = "group-paths"
+
+[filters.rg-match-files-pattern]
+match_command = '^rg -l [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+exclude_command = '^rg -l [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-files-pattern.view]
+allowlist_key = "rg -l <pattern> <directory>"
+
+[filters.rg-match-files-pattern.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.rg-match-lines-pattern]
+match_command = '^rg -n [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+exclude_command = '^rg -n [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+
+[filters.rg-match-lines-pattern.view]
+allowlist_key = "rg -n <pattern> <directory>"
+
+[filters.rg-match-lines-pattern.view.operation]
+kind = "directory-prefix"
+argument = 3
+
+[filters.git-index-paths]
+match_command = '^git ls-files -- [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*(?: [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*)*$'
+
+[filters.git-index-paths.view]
+allowlist_key = "git ls-files -- <directory>..."
+
+[filters.git-index-paths.view.operation]
+kind = "group-paths"
+
+[filters.git-tree-revision]
+match_command = '^git ls-tree -r --name-only [A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*$'
+exclude_command = '^git ls-tree -r --name-only HEAD$'
+
+[filters.git-tree-revision.view]
+allowlist_key = "git ls-tree -r --name-only <revision>"
+
+[filters.git-tree-revision.view.operation]
+kind = "group-paths"
+
+[filters.git-tree-paths]
+match_command = '^git ls-tree -r --name-only [A-Za-z0-9_][A-Za-z0-9_./~^@{}-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*(?: [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*)*$'
+
+[filters.git-tree-paths.view]
+allowlist_key = "git ls-tree -r --name-only <revision> <directory>..."
+
+[filters.git-tree-paths.view.operation]
+kind = "group-paths"
+
+[filters.git-diff-revisions]
+match_command = '^git diff --name-only [A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*(?: [A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*)?(?: --(?: [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*)*)?$'
+
+[filters.git-diff-revisions.view]
+allowlist_key = "git diff --name-only <revisions-and-paths>"
+
+[filters.git-diff-revisions.view.operation]
+kind = "group-paths"
+
+[filters.find-max-depth]
+match_command = '^find [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]* -maxdepth [0-9]+ -type f$'
+
+[filters.find-max-depth.view]
+allowlist_key = "find <directory> -maxdepth <depth> -type f"
+
+[filters.find-max-depth.view.operation]
+kind = "directory-prefix"
+argument = 1
+
+[filters.find-name]
+match_command = '^find [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]* -name [A-Za-z0-9_./!*?\[\]{}@%+,=:][A-Za-z0-9_./!*?\[\]{}@%+,=:-]* -type f$'
+
+[filters.find-name.view]
+allowlist_key = "find <directory> -name <glob> -type f"
+
+[filters.find-name.view.operation]
+kind = "directory-prefix"
+argument = 1
+
+[filters.find-type-name]
+match_command = '^find [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]* -type f -name [A-Za-z0-9_./!*?\[\]{}@%+,=:][A-Za-z0-9_./!*?\[\]{}@%+,=:-]*$'
+
+[filters.find-type-name.view]
+allowlist_key = "find <directory> -type f -name <glob>"
+
+[filters.find-type-name.view.operation]
+kind = "directory-prefix"
+argument = 1
+
+[filters.go-test-options]
+match_command = '^go test(?: (?:-race|-short|-failfast|-(?:count|p)(?:=| )[1-9][0-9]*|-run(?:=| )[A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]*|-timeout(?:=| )(?:[0-9]+(?:ns|us|ms|s|m|h))+|(?:\.(?:/[A-Za-z0-9_./-]+)?|[A-Za-z0-9_][A-Za-z0-9_./-]*/[A-Za-z0-9_./-]+)))+$'
+exclude_command = '^go test \./\.\.\.$'
+
+[filters.go-test-options.view]
+allowlist_key = "go test <test-options>"
+
+[filters.go-test-options.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+/)[A-Za-z0-9._~+-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])$'
+
+[filters.journal-tail-options]
+match_command = '^journalctl(?: (?:--no-pager|-b|-k|--user|--system|(?:-n|--lines)(?:=| )[1-9][0-9]*|(?:-u|--unit)(?:=| )[A-Za-z0-9_][A-Za-z0-9_.@:-]*|-o(?:=| )short(?:-iso(?:-precise)?)?|(?:--since|--until|-g|--grep)(?:=| )[A-Za-z0-9_./:@+^\[][!-~]*(?: [A-Za-z0-9_][!-~]*)*))+$'
+exclude_command = '^journalctl --no-pager -n [1-9][0-9]*$'
+
+[filters.journal-tail-options.view]
+allowlist_key = "journalctl <tail-options>"
+
+[filters.journal-tail-options.view.operation]
+kind = "group-prefixes"
+pattern = '^(?P<prefix>(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) [A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: )'

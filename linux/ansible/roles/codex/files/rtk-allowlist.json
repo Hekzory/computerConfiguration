@@ -19,5 +19,17 @@
   "glab api <endpoint>",
   "go test",
   "go test ./...",
-  "journalctl --no-pager -n <number>"
+  "journalctl --no-pager -n <number>",
+  "rg --files <file-options>",
+  "rg -l <pattern> <directory>",
+  "rg -n <pattern> <directory>",
+  "git ls-files -- <directory>...",
+  "git ls-tree -r --name-only <revision>",
+  "git ls-tree -r --name-only <revision> <directory>...",
+  "git diff --name-only <revisions-and-paths>",
+  "find <directory> -maxdepth <depth> -type f",
+  "find <directory> -name <glob> -type f",
+  "find <directory> -type f -name <glob>",
+  "go test <test-options>",
+  "journalctl <tail-options>"
 ]
