@@ -36,23 +36,18 @@
     - .codex/hooks/gate
     - .config/rtk
 
-- name: Codex - create the system RTK configuration directory
-  ansible.builtin.file:
-    path: /etc/rtk
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Codex - install the native RTK filter definitions
+- name: Codex - stage RTK filter definitions for user configuration
   ansible.builtin.copy:
-    src: rtk-native/filters.toml
-    dest: /etc/rtk/filters.toml
+    src: "{{ item.src }}"
+    dest: "/etc/codex/{{ item.dest }}"
     owner: root
     group: root
     mode: '0644'
     validate: >-
       /usr/bin/python3 -c 'import sys,tomllib; tomllib.loads(open(sys.argv[1]).read())' %s
+  loop:
+    - { src: rtk-native/filters.toml, dest: rtk-native-filters.toml }
+    - { src: rtk-filters.toml, dest: rtk-legacy-filters.toml }
 
 - name: Codex - install the RTK command gate
   ansible.builtin.copy:
@@ -85,15 +80,6 @@
     mode: '0750'
     validate: /usr/bin/bash -n %s
 
-- name: Codex - seed editable RTK TOML rules
-  ansible.builtin.copy:
-    src: rtk-filters.toml
-    dest: "{{ user_home }}/.config/rtk/filters.toml"
-    owner: "{{ the_user }}"
-    group: "{{ the_user }}"
-    mode: '0600'
-    force: false
-
 - name: Codex - install default RTK allowlist
   ansible.builtin.copy:
     src: rtk-allowlist.json
@@ -113,7 +99,7 @@
     validate: >-
       /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
 
-- name: Codex - register the gated RTK hook and configure its history
+- name: Codex - configure user RTK filters, history and hook
   become: true
   become_user: "{{ the_user }}"
   ansible.builtin.command:
@@ -124,6 +110,8 @@
   environment:
     HOME: "{{ user_home }}"
     CODEX_HOME: "{{ user_home }}/.codex"
+    XDG_CONFIG_HOME: "{{ ansible_facts['env']['XDG_CONFIG_HOME'] | default('') }}"
+    XDG_DATA_HOME: "{{ ansible_facts['env']['XDG_DATA_HOME'] | default('') }}"
   register: codex_rtk_result
   changed_when: codex_rtk_result.stdout == 'updated'
   when: not ansible_check_mode

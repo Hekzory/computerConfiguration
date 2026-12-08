@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Preserve local RTK settings and trust the installed gate through Codex."""
+"""Install RTK defaults and preserve local settings while registering the Codex gate."""
 from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -129,6 +131,42 @@ def write_json(path, original, document):
         temporary.unlink(missing_ok=True)
 
 
+def rtk_directory(home, variable, default):
+    root = Path(os.environ.get(variable, ""))
+    return (root if root.is_absolute() else home / default) / "rtk"
+
+
+def configure_filters(home, defaults, legacy):
+    path = rtk_directory(home, "XDG_CONFIG_HOME", ".config") / "filters.toml"
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return False
+
+    original = read_config(path)
+    if path.exists() and original != legacy.read_text():
+        return False
+    desired = defaults.read_text()
+    tomllib.loads(desired)
+    digest = sha256(desired.encode()).hexdigest()
+
+    # RTK 1.3.0 trusts a canonical path and a full content hash. Register only
+    # the packaged bytes so a concurrent edit cannot become trusted by install.
+    store = rtk_directory(home, "XDG_DATA_HOME", ".local/share") / "trusted_filters.json"
+    previous = read_config(store)
+    trust = json.loads(previous) if previous else {"version": 1, "trusted": {}}
+    key = str(path.resolve())
+    if trust["trusted"].get(key, {}).get("sha256") != digest:
+        trust["trusted"][key] = {
+            "sha256": digest,
+            "trusted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(store, previous, trust)
+
+    # Trust is recorded first. A retry can finish an interrupted migration,
+    # and later user edits or an explicit rtk untrust survive reruns.
+    return write_config(path, original, desired)
+
+
 def configure_codex(home, hooks_file, command, history):
     # Use Codex's own hook identity and trust the one installed entry.
     with subprocess.Popen(
@@ -222,8 +260,12 @@ def main():
         "/usr/bin/python3", str(home / ".codex/hooks/pretool-rtk.py"), str(home / ".local/bin/rtk"),
     ])
     try:
+        definitions = Path(__file__).parent
+        filters_changed = configure_filters(
+            home, definitions / "rtk-native-filters.toml", definitions / "rtk-legacy-filters.toml",
+        )
         allowlist_changed = configure_allowlist(
-            home / ".codex/hooks/rtk-allowlist.json", Path(__file__).with_name("rtk-allowlist.json"),
+            home / ".codex/hooks/rtk-allowlist.json", definitions / "rtk-allowlist.json",
         )
         history_changed, history = configure_history(home)
         gate_changed = register_gate(hooks_file, command, legacy)
@@ -233,7 +275,8 @@ def main():
             config_changed = configure_roots_offline(home / ".codex/config.toml", history)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, queue.Empty) as err:
         sys.exit(f"Codex RTK setup failed ({type(err).__name__}): {err}")
-    print("updated" if allowlist_changed or history_changed or gate_changed or config_changed else "unchanged")
+    changed = filters_changed or allowlist_changed or history_changed or gate_changed or config_changed
+    print("updated" if changed else "unchanged")
 
 
 if __name__ == "__main__":

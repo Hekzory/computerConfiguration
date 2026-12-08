@@ -191,11 +191,14 @@ Use `RTK_DISABLED=1` for native output, including when you need full URLs or
 unmodified filenames for downstream processing. Pipelines, shell chaining and
 interactive commands run directly.
 
-The role seeds `~/.codex/hooks/rtk-allowlist.json` and
-`~/.config/rtk/filters.toml`. An installation with the previous four default
-rules receives the expanded list. Edited allowlists and TOML files survive
-reruns. To use a custom TOML filter, add a rule with an exact `match_command`
-and review it with `rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
+The role seeds `~/.codex/hooks/rtk-allowlist.json` and installs the native
+TOML rules in `~/.config/rtk/filters.toml` for new installations and profiles
+with the previous shipped template. The same migration trusts the bundled
+file by content hash. Edited allowlists, local filters and trust choices
+survive reruns. If you already manage your filters file, you can copy views
+from the [bundled TOML](files/rtk-native/filters.toml). To use a custom TOML
+filter, add a rule with an exact `match_command` and review it with
+`rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
 runs inline tests for trusted project-local `.rtk/filters.toml` files. An
 allowlist object has priority over the shipped view for that exact command.
 
@@ -214,9 +217,10 @@ database path. Start a new Codex session for the updated write roots.
 
 The hook resolves approved commands to `rtk view -- <program> <args>`.
 RTK selects a matching rule and loads its view from `filters.toml`. The role
-installs the default rules at `/etc/rtk/filters.toml`. Trusted project
-`.rtk/filters.toml` and global `~/.config/rtk/filters.toml` rules have priority.
-Edit those files to change a match, view, or parameter, then run `rtk trust`.
+uses the user configuration so these rules are available in the Codex user
+namespace. Trusted project `.rtk/filters.toml` rules take priority over global
+user rules. Edit either file to change a match, view, or parameter, then run
+`rtk trust`.
 The allowlist still gates automatic rewrites. A command without a matching
 view runs directly. `RTK_NO_TOML=1` also disables the TOML views.
 
