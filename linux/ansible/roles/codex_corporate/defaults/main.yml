@@ -126,11 +126,15 @@ codex_corporate_mcp_policy:
       startup_timeout_sec: 30
       tool_timeout_sec: 60
       enabled_tools:
+        - messenger-get-chat-info
         - messenger-list-chats
         - messenger-list-messages
         - messenger-resolve-message-url
         - messenger-search
+        - messenger-search-entities
+        - messenger-search-messages
         - messenger-search-summaries
+        - messenger-send-message
         - orgstructure-get-root
         - orgstructure-search
         - orgstructure-unit-get
@@ -182,7 +186,6 @@ codex_corporate_mcp_policy:
         - messenger-create-thread
         - messenger-delete-folder
         - messenger-draft-message
-        - messenger-get-chat-info
         - messenger-get-current-user
         - messenger-get-file
         - messenger-get-message-reactions
@@ -194,11 +197,10 @@ codex_corporate_mcp_policy:
         - messenger-modify-folder-chats
         - messenger-remove-chat-members
         - messenger-rename-folder
-        - messenger-search-entities
-        - messenger-search-messages
-        - messenger-send-message
       default_tools_approval_mode: prompt
       tools:
+        messenger-get-chat-info:
+          approval_mode: approve
         messenger-list-chats:
           approval_mode: auto
         messenger-list-messages:
@@ -207,8 +209,14 @@ codex_corporate_mcp_policy:
           approval_mode: auto
         messenger-search:
           approval_mode: auto
+        messenger-search-entities:
+          approval_mode: approve
+        messenger-search-messages:
+          approval_mode: approve
         messenger-search-summaries:
           approval_mode: auto
+        messenger-send-message:
+          approval_mode: prompt
         orgstructure-get-root:
           approval_mode: auto
         orgstructure-search:
