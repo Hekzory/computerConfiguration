@@ -28,7 +28,7 @@ class Corporate(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
 
-    def test_role_is_opt_in_and_keeps_exact_reviewed_reads(self):
+    def test_role_is_opt_in_and_keeps_exact_reviewed_tools(self):
         core = yaml.safe_load((ROOT / 'arch-core.yml').read_text())
         optional = next(task for task in core[0]['tasks']
                         if task.get('ansible.builtin.include_role', {}).get('name') == 'codex_corporate')
@@ -45,8 +45,10 @@ class Corporate(unittest.TestCase):
                           'confluence_get_inline_comments', 'confluence_get_page',
                           'confluence_get_page_source', 'confluence_get_page_versions',
                           'confluence_list_spaces', 'confluence_search_pages'},
-            'vkworkspace-assistant': {'messenger-list-chats', 'messenger-list-messages',
-                'messenger-resolve-message-url', 'messenger-search', 'messenger-search-summaries',
+            'vkworkspace-assistant': {'messenger-get-chat-info', 'messenger-list-chats',
+                'messenger-list-messages', 'messenger-resolve-message-url', 'messenger-search',
+                'messenger-search-entities', 'messenger-search-messages', 'messenger-search-summaries',
+                'messenger-send-message',
                 'orgstructure-get-root', 'orgstructure-search', 'orgstructure-unit-get',
                 'orgstructure-unit-staff-get', 'orgstructure-unit-subunits-get', 'orgstructure-users-get'},
             'docs-vk-team': {'list-repos', 'search-docs'},
@@ -78,7 +80,12 @@ class Corporate(unittest.TestCase):
             self.assertEqual(set(server['enabled_tools']), expected[name])
             self.assertEqual(server['default_tools_approval_mode'], 'prompt')
             mode = 'approve' if name == 'docs-vk-team' else 'auto'
-            self.assertEqual(server['tools'], {tool: {'approval_mode': mode} for tool in expected[name]})
+            expected_policy = {tool: {'approval_mode': mode} for tool in expected[name]}
+            if name == 'vkworkspace-assistant':
+                for tool in ('messenger-get-chat-info', 'messenger-search-entities', 'messenger-search-messages'):
+                    expected_policy[tool] = {'approval_mode': 'approve'}
+                expected_policy['messenger-send-message'] = {'approval_mode': 'prompt'}
+            self.assertEqual(server['tools'], expected_policy)
             self.assertFalse(set(server['disabled_tools']) & expected[name])
 
     def test_hook_merge_check_mode_idempotence_and_symlink(self):
