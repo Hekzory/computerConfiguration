@@ -47,6 +47,9 @@ codex_user_disabled_skills:
   - pages:organize-space
   - pages:write-page
 codex_user_config_remove: []
+codex_user_writable_cache_dirs:
+  - "{{ user_home }}/.cache/go-build"
+  - "{{ user_home }}/.npm/_cacache"
 
 codex_otel_endpoint: https://otel.tsv.one/v1/metrics
 codex_otel_machine: "{{ ansible_facts['hostname'] ~ ('-wsl' if (is_wsl | default(false) | bool) else '') }}"
