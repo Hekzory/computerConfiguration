@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--updates-json', default='{}')
     parser.add_argument('--remove-json', default='[]')
     parser.add_argument('--disabled-skills-json', default='[]')
+    parser.add_argument('--add-writable-root', action='append', default=[])
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     try:
@@ -23,7 +24,7 @@ def main():
                 or not all(isinstance(name, str) and name.strip() for name in disabled_skills)):
             raise ValueError('invalid policy')
         changed = configure(args.config, updates, removals, args.check,
-                            disabled_skills=disabled_skills)
+                            disabled_skills=disabled_skills, writable_roots=args.add_writable_root)
     except (OSError, ValueError, TypeError, KeyError):
         parser.exit(1, 'Codex policy: invalid configuration; no change applied.\n')
     print('updated' if changed else 'unchanged')
