@@ -3,9 +3,22 @@
     path: /etc/codex/configure-user.py
   register: codex_user_editor
 
+- name: Codex - ensure writable cache directories exist
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/mkdir
+      - -p
+      - --
+      - "{{ item }}"
+    creates: "{{ item }}"
+  loop: "{{ codex_user_writable_cache_dirs }}"
+
 - name: Codex - merge narrowly owned user policy
   become: true
   become_user: "{{ the_user }}"
+  # A dry run can still find an older editor that lacks --add-writable-roots-json.
   ansible.builtin.command:
     argv: >-
       {{ ['/usr/bin/python3', '/etc/codex/configure-user.py',
@@ -13,6 +26,10 @@
           '--updates-json', codex_user_config_updates | to_json,
           '--remove-json', codex_user_config_remove | to_json,
           '--disabled-skills-json', codex_user_disabled_skills | to_json]
+         + (['--add-writable-roots-json', codex_user_writable_cache_dirs | to_json] if
+              (not ansible_check_mode or codex_user_editor.stat.checksum | default('') ==
+                (lookup('ansible.builtin.file', role_path + '/files/configure-user.py', rstrip=false) | hash('sha1')))
+            else [])
          + (['--check'] if ansible_check_mode else []) }}
   register: codex_user_result
   changed_when: codex_user_result.stdout == 'updated'

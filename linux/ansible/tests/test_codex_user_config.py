@@ -1,5 +1,6 @@
 """Policy edits must preserve desktop state, credentials, comments and trust."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -117,6 +118,40 @@ enabled = true
             with self.assertRaises(ValueError):
                 MODULE.configure(self.path, {}, disabled_skills=['work-pets:pets'])
             self.assertEqual(self.path.read_text(), original)
+
+    def test_cli_appends_writable_roots_without_replacing_existing_roots(self):
+        previous_root = str(self.path.parent / 'rtk/history')
+        go_cache = str(self.path.parent / '.cache/go-build')
+        npm_cache = str(self.path.parent / '.npm/_cacache')
+        original = self.original + f'''
+[sandbox_workspace_write]
+network_access = true
+writable_roots = ["{previous_root}", "{go_cache}"] # Existing roots
+'''
+        self.path.write_text(original)
+        command = [sys.executable, str(FILES / 'configure-user.py'), '--config', str(self.path),
+                   '--add-writable-roots-json', json.dumps([go_cache, npm_cache])]
+        result = subprocess.run([*command, '--check'], check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.stdout.strip(), 'updated')
+        self.assertEqual(self.path.read_text(), original)
+        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.stdout.strip(), 'updated')
+        expected = tomllib.loads(original)
+        expected['sandbox_workspace_write']['writable_roots'].append(npm_cache)
+        after = self.path.read_text()
+        self.assertEqual(tomllib.loads(after), expected)
+        self.assertIn('# Existing roots', after)
+        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.stdout.strip(), 'unchanged')
+        self.assertEqual(self.path.read_text(), after)
+
+    def test_writable_root_creates_sandbox_table_in_new_config(self):
+        path = self.path.parent / 'new.toml'
+        cache = str(self.path.parent / '.cache/go-build')
+        self.assertTrue(MODULE.configure(path, {}, writable_roots=[cache]))
+        self.assertEqual(tomllib.loads(path.read_text()), {
+            'sandbox_workspace_write': {'writable_roots': [cache]},
+        })
 
     def test_invalid_or_conflicting_config_is_unchanged(self):
         for original in ('[broken', 'desktop = "foreign string"\n'):
