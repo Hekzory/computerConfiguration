@@ -92,7 +92,7 @@ def disable_skills(document, names):
         entries.append({'name': name, 'enabled': False})
 
 
-def configure(path, updates, removals=(), check=False, disabled_skills=()):
+def configure(path, updates, removals=(), check=False, disabled_skills=(), writable_roots=()):
     original = read_config(path)
     expected = copy.deepcopy(tomllib.loads(original))
     document = tomlkit.parse(original)
@@ -110,6 +110,20 @@ def configure(path, updates, removals=(), check=False, disabled_skills=()):
             else:
                 target[key] = value
     plain_merge(expected, updates)
+    if writable_roots:
+        merge(document, {'sandbox_workspace_write': {}})
+        sandbox = document['sandbox_workspace_write']
+        roots = expected.setdefault('sandbox_workspace_write', {}).setdefault('writable_roots', [])
+        if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+            raise ValueError('invalid sandbox_workspace_write.writable_roots')
+        if 'writable_roots' not in sandbox:
+            sandbox['writable_roots'] = []
+        for root in writable_roots:
+            if not Path(root).is_absolute():
+                raise ValueError('writable root must be absolute')
+            if root not in roots:
+                roots.append(root)
+                sandbox['writable_roots'].append(root)
     memories = expected.get("memories")
     if isinstance(memories, dict):
         for key in ("extract_model", "consolidation_model"):
