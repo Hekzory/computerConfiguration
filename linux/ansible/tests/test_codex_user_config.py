@@ -1,5 +1,6 @@
 """Policy edits must preserve desktop state, credentials, comments and trust."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -118,24 +119,25 @@ enabled = true
                 MODULE.configure(self.path, {}, disabled_skills=['work-pets:pets'])
             self.assertEqual(self.path.read_text(), original)
 
-    def test_cli_appends_writable_root_without_replacing_existing_roots(self):
+    def test_cli_appends_writable_roots_without_replacing_existing_roots(self):
         previous_root = str(self.path.parent / 'rtk/history')
-        cache = str(self.path.parent / '.cache/go-build')
+        go_cache = str(self.path.parent / '.cache/go-build')
+        npm_cache = str(self.path.parent / '.npm/_cacache')
         original = self.original + f'''
 [sandbox_workspace_write]
 network_access = true
-writable_roots = ["{previous_root}"] # Existing roots
+writable_roots = ["{previous_root}", "{go_cache}"] # Existing roots
 '''
         self.path.write_text(original)
         command = [sys.executable, str(FILES / 'configure-user.py'), '--config', str(self.path),
-                   '--add-writable-root', cache]
+                   '--add-writable-roots-json', json.dumps([go_cache, npm_cache])]
         result = subprocess.run([*command, '--check'], check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.stdout.strip(), 'updated')
         self.assertEqual(self.path.read_text(), original)
         result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.stdout.strip(), 'updated')
         expected = tomllib.loads(original)
-        expected['sandbox_workspace_write']['writable_roots'].append(cache)
+        expected['sandbox_workspace_write']['writable_roots'].append(npm_cache)
         after = self.path.read_text()
         self.assertEqual(tomllib.loads(after), expected)
         self.assertIn('# Existing roots', after)

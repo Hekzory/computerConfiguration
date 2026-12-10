@@ -3,7 +3,7 @@
     path: /etc/codex/configure-user.py
   register: codex_user_editor
 
-- name: Codex - ensure the Go build cache exists
+- name: Codex - ensure writable cache directories exist
   become: true
   become_user: "{{ the_user }}"
   ansible.builtin.command:
@@ -11,13 +11,14 @@
       - /usr/bin/mkdir
       - -p
       - --
-      - "{{ user_home }}/.cache/go-build"
-    creates: "{{ user_home }}/.cache/go-build"
+      - "{{ item }}"
+    creates: "{{ item }}"
+  loop: "{{ codex_user_writable_cache_dirs }}"
 
 - name: Codex - merge narrowly owned user policy
   become: true
   become_user: "{{ the_user }}"
-  # A dry run can still find the older editor, which lacks --add-writable-root.
+  # A dry run can still find an older editor that lacks --add-writable-roots-json.
   ansible.builtin.command:
     argv: >-
       {{ ['/usr/bin/python3', '/etc/codex/configure-user.py',
@@ -25,7 +26,7 @@
           '--updates-json', codex_user_config_updates | to_json,
           '--remove-json', codex_user_config_remove | to_json,
           '--disabled-skills-json', codex_user_disabled_skills | to_json]
-         + (['--add-writable-root', user_home + '/.cache/go-build'] if
+         + (['--add-writable-roots-json', codex_user_writable_cache_dirs | to_json] if
               (not ansible_check_mode or codex_user_editor.stat.checksum | default('') ==
                 (lookup('ansible.builtin.file', role_path + '/files/configure-user.py', rstrip=false) | hash('sha1')))
             else [])
