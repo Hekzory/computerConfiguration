@@ -129,6 +129,16 @@ expected = "important detail"
 """
 
 
+def restore_groups(grouped):
+    rows = iter(grouped.split(b"\n")[1:-1])
+    restored = bytearray()
+    for header in rows:
+        path, count = header.rsplit(" × ".encode(), 1)
+        for _ in range(int(count)):
+            restored.extend(json.loads(path).encode() + next(rows) + b"\n")
+    return bytes(restored)
+
+
 def main():
     policy = json.loads((FILES / "rtk-allowlist.json").read_text())
     with tempfile.TemporaryDirectory() as temporary:
@@ -137,6 +147,15 @@ def main():
         directory.mkdir(parents=True)
         tools = root / "tools"
         tools.mkdir()
+        gate = root / ".codex/hooks/gate/rtk"
+        gate.parent.mkdir(parents=True)
+        gate.write_bytes((FILES / "rtk-gate.sh").read_bytes())
+        gate.chmod(0o700)
+        for name in ("pretool-rtk.py", "rtk-allowlist.json"):
+            (root / ".codex/hooks" / name).write_bytes((FILES / name).read_bytes())
+        binary = root / ".local/bin/rtk"
+        binary.parent.mkdir(parents=True)
+        binary.symlink_to(RTK)
         stdout, stderr, calls = (root / name for name in ("stdout.bin", "stderr.bin", "calls"))
         calls.write_bytes(b"")
         env = {
@@ -155,17 +174,21 @@ def main():
             stderr.write_bytes(warning)
             return run("view", "--", tools / argv[0], *argv[1:], RTK_TEST_STATUS=status, **extra)
 
+        def rewrite(command):
+            event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(root),
+                     "tool_input": {"command": command}}
+            result = subprocess.run(
+                [gate, "hook", "codex"], env=env, cwd=root,
+                input=json.dumps(event), text=True, capture_output=True, check=True, timeout=15,
+            )
+            if result.stdout:
+                return json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+
         def check_gate(argv, key):
             selected = run("hook", "view-key", "--", *argv)
             expected = (0, key) if key else (1, "")
             assert (selected.returncode, selected.stdout.decode().strip()) == expected, (argv, selected)
-            event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(root),
-                     "tool_input": {"command": shlex.join(argv)}}
-            result = subprocess.run(
-                [sys.executable, FILES / "pretool-rtk.py", RTK], env=env, cwd=root,
-                input=json.dumps(event), text=True, capture_output=True, check=True, timeout=15,
-            )
-            assert bool(result.stdout) == bool(key), (argv, result)
+            assert bool(rewrite(shlex.join(argv))) == bool(key), argv
 
         config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
         user_install = os.environ.get("RTK_TEST_USER_INSTALL") == "1"
@@ -229,20 +252,49 @@ def main():
         tiny = b"".join(f"configuration/file{n}.go\n".encode() for n in range(4))
         (root / "configuration").mkdir()
         assert invoke(["rg", "--files", "configuration"], tiny).stdout == tiny
+        listing = (b"./long directory/nested/one.py\n" * 22 + b"./other directory/two.py\n" * 24)
+        paths = invoke(["rg", "--files", "."], listing).stdout
+        assert paths.startswith(b"Paths grouped by directory.") and paths.count(b"\tone.py\n") == 22
+        assert invoke(["rg", "--files", "project"], GIT_PATHS).stdout.startswith(
+            b"Prefix on every following line: " + ROOT_PATH
+        )
         search = ["rg", "-n", "text", "project"]
         first = (ROOT_PATH + b"some file.txt:33:exact  text:77:\n") * 12
         second = (ROOT_PATH + b"other.txt:17:another text\n") * 8
         grouped = invoke(search, first + second + first).stdout
         assert grouped.count(b"some file.txt:") == 2 and grouped.count(b"other.txt:") == 1, grouped
-        rows = iter(grouped.split(b"\n")[1:-1])
-        restored = bytearray()
-        for header in rows:
-            path, count = header.rsplit(" × ".encode(), 1)
-            for _ in range(int(count)):
-                restored.extend(json.loads(path).encode() + next(rows) + b"\n")
-        assert restored == first + second + first
+        assert restore_groups(grouped) == first + second + first
         for bad in (b"unrecognized\n", b"a:b:1:ambiguous\n", b"no newline", b"bad:\xff\n"):
             assert invoke(search, first + bad).stdout == first + bad
+
+        # Execute the actual Bash rewrite with a fixture rg and the system
+        # head. The count applies to raw matches, never to RTK headings.
+        original = "rg -n 'text|$(touch unexpected)' -g '*.py' project | head -n 16"
+        updated = rewrite(original)
+        assert updated and not rewrite(original + " | cat")
+        assert not rewrite("rg --files . | head")
+        assert run("hook", "view-key", "--head", "--", "git", "status").returncode == 1
+        stdout.write_bytes(first + second)
+        expected = b"".join((first + second).splitlines(keepends=True)[:16])
+
+        def shell(command, code="0", warning=b""):
+            stderr.write_bytes(warning)
+            before = calls.stat().st_size
+            result = subprocess.run(
+                ["bash", "-c", command], cwd=root, capture_output=True, timeout=15, check=False,
+                env={**env, "PATH": f"{tools}:{env['PATH']}", "RTK_TEST_STATUS": code},
+            )
+            assert calls.stat().st_size == before + 1 and not (root / "unexpected").exists()
+            return result
+
+        limited = shell(updated)
+        assert (limited.returncode, limited.stderr, restore_groups(limited.stdout)) == (0, b"", expected)
+        assert shell(updated, "7").returncode == 0
+        failed = shell("set -o pipefail; " + updated, "7")
+        assert (failed.returncode, failed.stdout) == (7, expected)
+        warning = shell(updated, warning=b"diagnostic\n")
+        assert (warning.stdout, warning.stderr) == (expected, b"diagnostic\n")
+        assert shell("head() { cat; }; " + updated).stdout == first + second
 
         # Merged output must retain the kernel's write order. For separate
         # pipes, a diagnostic must release the pending stdout before exit.

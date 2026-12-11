@@ -1,6 +1,11 @@
 - name: Arch-core.yml - base setup for arch
   hosts: arch
   become: false
+  # The minimum covers user, env, platform, distribution and service manager.
+  # Keep processor for microcode selection and the desktop VA-API driver.
+  gather_subset:
+    - '!all'
+    - processor
   vars:
     the_user: "{{ ansible_facts['user_id'] }}"
     user_home: "{{ ansible_facts['env'].HOME }}"
@@ -853,6 +858,9 @@
     # Auto-discovered from user_home/ via filetree — add a dotfile by dropping it
     # in the tree, no playbook edit needed. Covers desktop-only configs too (kitty,
     # zed, chrome flags); harmless on non-desktop since the apps aren't installed.
+    - name: Discover dotfiles and their directories
+      ansible.builtin.set_fact:
+        dotfile_tree: "{{ query('community.general.filetree', 'user_home/') }}"
     - name: Create dotfile directory tree under $HOME
       ansible.builtin.file:
         path: "{{ user_home }}/{{ item.path }}"
@@ -860,10 +868,9 @@
         owner: "{{ the_user }}"
         group: "{{ the_user }}"
         mode: '0755'
-      loop: "{{ lookup('community.general.filetree', 'user_home/') }}"
+      loop: "{{ dotfile_tree | selectattr('state', 'eq', 'directory') | list }}"
       loop_control:
         label: "{{ item.path }}"
-      when: item.state == 'directory'
     - name: Deploy dotfiles
       ansible.builtin.copy:
         src: "{{ item.src }}"
@@ -873,10 +880,9 @@
         group: "{{ the_user }}"
         # Shell helpers need +x; everything else stays plain config.
         mode: "{{ '0750' if item.path.endswith('.sh') else 'u+rw,g+r,o--' }}"
-      loop: "{{ lookup('community.general.filetree', 'user_home/') }}"
+      loop: "{{ dotfile_tree | selectattr('state', 'eq', 'file') | list }}"
       loop_control:
         label: "{{ item.path }}"
-      when: item.state == 'file'
     # btop owns the config format and fills in its defaults on first launch.
     - name: Configure btop
       vars:

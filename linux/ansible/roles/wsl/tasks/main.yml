@@ -42,25 +42,26 @@
 # Copied, not linked: a link to a path inside the distro is a reparse point
 # Windows can't read. Like user_home/, dropping a file in windows/home ships it.
 # The mode only lands in WSL's metadata; the NTFS ACLs stay as they are.
+- name: WSL - discover Windows dotfiles
+  ansible.builtin.set_fact:
+    wsl_dotfile_tree: "{{ query('community.general.filetree', wsl_windows_home) }}"
 - name: WSL - Windows-side directories
   ansible.builtin.file:
     path: "{{ wsl_roots[item.path.split('/')[0]] }}/{{ item.path.split('/', 1)[1] }}"
     state: directory
     mode: '0755'
-  loop: "{{ query('community.general.filetree', wsl_windows_home) }}"
+  loop: "{{ wsl_dotfile_tree | selectattr('state', 'eq', 'directory') | selectattr('path', 'search', '/') | list }}"
   loop_control:
     label: "{{ item.path }}"
-  when: item.state == 'directory' and '/' in item.path
 - name: WSL - Windows-side files
   ansible.builtin.copy:
     src: "{{ item.src }}"
     dest: "{{ wsl_roots[item.path.split('/')[0]] }}/{{ item.path.split('/', 1)[1] }}"
     force: true
     mode: '0644'
-  loop: "{{ query('community.general.filetree', wsl_windows_home) + wsl_windows_shared }}"
+  loop: "{{ (wsl_dotfile_tree + wsl_windows_shared) | selectattr('state', 'eq', 'file') | list }}"
   loop_control:
     label: "{{ item.path }}"
-  when: item.state == 'file'
   register: wsl_windows_files
 
 # Both files are read only when WSL starts, and this play runs inside it.
