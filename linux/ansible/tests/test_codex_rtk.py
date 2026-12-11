@@ -2,9 +2,11 @@
 from contextlib import closing
 from hashlib import sha256
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import shutil
 import sqlite3
@@ -64,18 +66,17 @@ class Gate(unittest.TestCase):
         keys = {" ".join(shlex.split(command)): key for command, key in keys.items()}
         keys["rg --files ."] = "rg --files <directory>"
         self.binary.write_text(
-            "#!/usr/bin/env python3\n"
+            "#!/usr/bin/python3 -S\n"
             "import os, sys\n"
-            "from pathlib import Path\n"
             f"keys = {keys!r}\n"
-            "Path(__file__).with_suffix('.called').touch()\n"
+            "open(__file__ + '.called', 'a').close()\n"
             "if sys.argv[1:4] == ['hook', 'view-key', '--head']: sys.argv.pop(3)\n"
             "if sys.argv[1:4] == ['hook', 'view-key', '--']:\n"
             "    if os.environ.get('FIXTURE_LEGACY_RTK') == '1': sys.exit(2)\n"
             "    args = sys.argv[4:]\n"
             "    key = os.environ.get('FIXTURE_VIEW_KEY') or keys.get(' '.join(args))\n"
             "    if key is None: sys.exit(1)\n"
-            "    if '<directory>' in key and not Path('src' if 'src' in args else '.').is_dir(): sys.exit(1)\n"
+            "    if '<directory>' in key and not os.path.isdir('src' if 'src' in args else '.'): sys.exit(1)\n"
             "    print(key)\n"
             "elif sys.argv[1:3] == ['view', '--']:\n"
             "    os.execv(sys.argv[3], sys.argv[3:])\n"
@@ -94,17 +95,19 @@ class Gate(unittest.TestCase):
             "tool_name": tool,
             "tool_input": {"command": command, "description": "Fixture", **tool_input},
         }
-        env = os.environ.copy()
-        if legacy:
-            env["FIXTURE_LEGACY_RTK"] = "1"
-        result = subprocess.run(
-            [sys.executable, "-S", self.script, self.binary], cwd=self.root, env=env,
-            input=json.dumps(data), text=True, capture_output=True, check=True, timeout=5,
-        )
-        self.assertEqual(result.stderr, "")
-        if not result.stdout:
+        # Exercise main and its fail-open handling without starting another
+        # interpreter for every case. The installed gate test covers exec.
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {"FIXTURE_LEGACY_RTK": "1" if legacy else "0"}),
+            patch.multiple(sys, argv=[str(self.script), str(self.binary)],
+                           stdin=io.StringIO(json.dumps(data)), stdout=stdout, stderr=stderr),
+        ):
+            runpy.run_path(str(self.script), run_name="__main__")
+        self.assertEqual(stderr.getvalue(), "")
+        if not stdout.getvalue():
             return None
-        output = json.loads(result.stdout)["hookSpecificOutput"]
+        output = json.loads(stdout.getvalue())["hookSpecificOutput"]
         self.assertEqual(output["hookEventName"], "PreToolUse")
         self.assertEqual(output["permissionDecision"], "allow")
         self.assertEqual(output["updatedInput"]["description"], "Fixture")
@@ -119,7 +122,7 @@ class Gate(unittest.TestCase):
             command = EXAMPLES.get(policy, policy)
             program, *args = shlex.split(command)
             tool_path = bin_dir / program
-            tool_path.write_text("#!/usr/bin/env python3\nimport sys, json\nprint(json.dumps(sys.argv[1:]))\n")
+            tool_path.write_text("#!/bin/sh\nfor arg do printf '%s\\0' \"$arg\"; done\n")
             tool_path.chmod(0o700)
             with self.subTest(command=command):
                 updated = self.invoke(command, raw=True)
@@ -129,7 +132,7 @@ class Gate(unittest.TestCase):
                     ["bash", "-c", updated], cwd=self.project, env=env,
                     capture_output=True, check=True, timeout=5,
                 )
-                self.assertEqual(json.loads(executed.stdout), args)
+                self.assertEqual(executed.stdout, b"".join(os.fsencode(arg) + b"\0" for arg in args))
                 self.assertEqual(executed.stderr, b"")
         self.assertIn("view", self.invoke("rg --files ."))
 

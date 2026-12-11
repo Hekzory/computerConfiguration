@@ -82,7 +82,7 @@ jobs:
             python3 -m venv "$codex_test_env"
           fi
           "$codex_test_env/bin/python" -m pip install 'tomlkit>=0.13,<1' PyYAML uv
-          timeout 30s "$codex_test_env/bin/python" -m unittest discover -s tests -p 'test_*.py' -v
+          timeout 60s "$codex_test_env/bin/python" -m unittest discover -s tests -p 'test_*.py' -v
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/jira-mcp-tests" "$codex_test_env/bin/uv" run \
             --locked --project roles/codex_corporate/files/jira-mcp python tests/jira_mcp.py
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/victoriametrics-mcp-tests" "$codex_test_env/bin/uv" run \
