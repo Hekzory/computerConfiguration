@@ -2,13 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import re
-import shlex
-import subprocess
 import sys
 
-ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
+ALLOWLIST = os.path.join(os.path.dirname(__file__), "rtk-allowlist.json")
+SEARCH = "rg -n <search-options>"
+HEAD = re.compile(r"head(?: (?:-n ?|-|--lines[= ])([1-9][0-9]{0,18}))?")
 # A tilde inside HEAD~1 is literal. Keep shell expansions out of unquoted
 # arguments, and accept regular expressions and globs inside single quotes.
 SIMPLE_COMMAND = re.compile(
@@ -68,7 +67,7 @@ def matches_rg_search(argv, cwd):
             positional.append(arg)
         if not arg or arg.startswith("-") or not arg.isprintable():
             return False
-    return bool(positional) and (len(positional) != 2 or (Path(cwd) / positional[1]).is_dir())
+    return bool(positional) and (len(positional) != 2 or os.path.isdir(os.path.join(cwd, positional[1])))
 
 
 def matches_option_form(argv, key):
@@ -95,7 +94,7 @@ def matches_option_form(argv, key):
 
 
 def matches_allowlist_key(argv, key, cwd):
-    if key == "rg -n <search-options>":
+    if key == SEARCH:
         return matches_rg_search(argv, cwd)
     if argv[:2] in (["gh", "api"], ["glab", "api"]) and len(argv) > 2 and argv[2].lower() == "graphql":
         return False
@@ -125,15 +124,36 @@ def matches_allowlist_key(argv, key, cwd):
     )
 
 
-def view_command(binary, command, program):
-    binary = shlex.quote(binary)
-    args = command[len(program):]
-    # Resolve executables in Bash, including its hash table. Functions and
-    # aliases still run through the original shell invocation.
+def native_key(binary, argv, cwd, lines):
+    # Most Bash events do not need a process or even the subprocess module.
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [binary, "hook", "view-key", *(["--head"] if lines else []), "--", *argv],
+            cwd=cwd, capture_output=True, text=True, timeout=1, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    return result.stdout.rstrip("\n") if result.returncode == 0 else None
+
+
+def view_command(binary, original, command, program, lines):
+    import shlex
+
+    # Resolve executables in the original shell, including its hash table.
+    # Preserve the original invocation for functions, aliases and missing tools.
+    condition = f'[[ "$(builtin type -t -- {program})" == file ]]'
+    options = ""
+    executable = f'"$(builtin type -p -- {program})"'
+    if lines:
+        condition += ' && [[ "$(builtin type -t -- head)" == file ]]'
+        options = f'--head {lines} --pipefail="$([[ -o pipefail ]] && builtin printf true || builtin printf false)" '
+        executable = '"$(builtin type -p -- head)" ' + executable
     return (
-        f'if [[ "$(builtin type -t -- {program})" == file ]]; then '
-        f'{binary} view -- "$(builtin type -p -- {program})"{args}; '
-        f'else {command}; fi'
+        f'if {condition}; then '
+        f'{shlex.quote(binary)} view {options}-- {executable}{command[len(program):]}; '
+        f'else {original}; fi'
     )
 
 
@@ -146,49 +166,67 @@ def main():
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict) or tool_input.get("tty") is True:
         return
-    command = tool_input.get("command")
-    if not isinstance(command, str) or not SIMPLE_COMMAND.fullmatch(command):
+    original = tool_input.get("command")
+    if not isinstance(original, str):
         return
+    command = original
+    lines = None
+    if not SIMPLE_COMMAND.fullmatch(command):
+        # A quoted pipe is part of the pattern. Only a final, static head
+        # can follow a complete, independently valid search command.
+        left, _, right = command.rpartition("|")
+        command = left.rstrip(" ")
+        head = HEAD.fullmatch(right.lstrip(" "))
+        if not head or not command.startswith("rg -n ") or not SIMPLE_COMMAND.fullmatch(command):
+            return
+        lines = head[1] or "10"
 
-    approved = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
+    with open(ALLOWLIST, encoding="utf-8") as stream:
+        approved = json.load(stream)
     if not isinstance(approved, list):
         return
-
+    program = command.partition(" ")[0]
+    custom = next((entry for entry in approved
+                   if isinstance(entry, dict) and entry.get("command") == command), None)
+    if custom is None and not any(
+        isinstance(entry, str) and entry.partition(" ")[0] == program for entry in approved
+    ):
+        return
     binary = sys.argv[1]
     if not os.access(binary, os.X_OK):
         return
-    program, *args = shlex.split(command)
-    custom = next((entry for entry in approved
-                   if isinstance(entry, dict) and entry.get("command") == command), None)
+
+    import shlex
+
+    argv = shlex.split(command)
     if custom is not None:
         executable = custom.get("executable")
-        if not isinstance(executable, str):
+        if lines or not isinstance(executable, str):
             return
-        target = Path(executable)
-        if (not target.is_absolute() or target.name != program or not target.is_file()
-                or not os.access(target, os.X_OK)):
+        if (not os.path.isabs(executable) or os.path.basename(executable) != program
+                or not os.path.isfile(executable) or not os.access(executable, os.X_OK)):
             return
-        # The absolute tool path selects RTK's TOML dispatcher and trust rules.
-        updated = shlex.join([binary, executable, *args])
+        updated = shlex.join([binary, executable, *argv[1:]])
     else:
-        if not any(isinstance(entry, str) and entry.split(" ", 1)[0] == program for entry in approved):
-            return
         cwd = tool_input.get("workdir", event.get("cwd"))
-        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        if not isinstance(cwd, str) or not os.path.isabs(cwd):
             return
-        result = subprocess.run(
-            [binary, "hook", "view-key", "--", program, *args], cwd=cwd,
-            capture_output=True, text=True, timeout=1,
-        )
-        if result.returncode == 0:
-            key = result.stdout.rstrip("\n")
-            if command not in approved and (
-                key not in approved or not matches_allowlist_key([program, *args], key, cwd)
-            ):
+        candidates = None
+        if lines or command not in approved:
+            # Limit the native lookup to viable shapes. Its returned key
+            # must still match this argv and the user's allowlist.
+            candidates = {
+                entry for entry in approved
+                if isinstance(entry, str) and entry.partition(" ")[0] == program
+                and (not lines or entry == SEARCH)
+                and matches_allowlist_key(argv, entry, cwd)
+            }
+            if not candidates:
                 return
-            updated = view_command(binary, command, program)
-        else:
+        key = native_key(binary, argv, cwd, lines)
+        if not key or (candidates is not None and key not in candidates):
             return
+        updated = view_command(binary, original, command, program, lines)
 
     tool_input["command"] = updated
     print(json.dumps({"hookSpecificOutput": {
@@ -201,5 +239,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError):
         pass

@@ -68,6 +68,8 @@ class Gate(unittest.TestCase):
             "import os, sys\n"
             "from pathlib import Path\n"
             f"keys = {keys!r}\n"
+            "Path(__file__).with_suffix('.called').touch()\n"
+            "if sys.argv[1:4] == ['hook', 'view-key', '--head']: sys.argv.pop(3)\n"
             "if sys.argv[1:4] == ['hook', 'view-key', '--']:\n"
             "    if os.environ.get('FIXTURE_LEGACY_RTK') == '1': sys.exit(2)\n"
             "    args = sys.argv[4:]\n"
@@ -96,7 +98,7 @@ class Gate(unittest.TestCase):
         if legacy:
             env["FIXTURE_LEGACY_RTK"] = "1"
         result = subprocess.run(
-            [sys.executable, self.script, self.binary], cwd=self.root, env=env,
+            [sys.executable, "-S", self.script, self.binary], cwd=self.root, env=env,
             input=json.dumps(data), text=True, capture_output=True, check=True, timeout=5,
         )
         self.assertEqual(result.stderr, "")
@@ -145,11 +147,34 @@ class Gate(unittest.TestCase):
             "rg -n", "rg -n '' src", "rg -n word file", "rg -n word missing", "rg -n -g '*.py'",
             "rg -n word --pre tool", "rg -n word --json", "rg -n -e word", "rg -n word -g",
             "rg -n word -g '--hidden'", "rg -n word -g *.py", "rg -n word --glob=",
-            "rg -n '\t' src", "rg -n word | head", "rg -n word $(pwd)", 'rg -n "$var" src',
+            "rg -n '\t' src", "rg -n word | tail", "rg -n word $(pwd)", 'rg -n "$var" src',
             "rg -n foo ~/src", "rg -n foo -g '*.py' && echo extra", "rg -n foo src >out",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.invoke(command))
+
+    def test_early_rejection_skips_native_lookup_but_checks_the_returned_key(self):
+        called = self.binary.with_suffix(".called")
+        for command in ("cat file", "git status --short --branch", "rg -n foo --pre tool", "journalctl -b"):
+            self.assertIsNone(self.invoke(command))
+            self.assertFalse(called.exists(), command)
+        with patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "git status"}):
+            self.assertIsNone(self.invoke("gh pr checks 123"))
+        self.assertTrue(called.exists())
+
+    @patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "rg -n <search-options>"})
+    def test_static_head_is_the_only_supported_pipeline(self):
+        for suffix, lines in ((" | head", 10), ("|head -15", 15), (" | head -n 19", 19),
+                              (" | head --lines=21", 21), (" | head -n7", 7)):
+            command = "rg -n 'a|b' -g '*.py' src" + suffix
+            self.assertIn(f"--head {lines} ", self.invoke(command, raw=True))
+            self.assertIsNone(self.invoke(command, legacy=True))
+        for suffix in (" | head -n 0", " | head -n -2", " | head -c 10", " | head -n $N",
+                       " | head -n 2 file", " | head | cat", " | head && true", " || head",
+                       " | head > out", " | head 2>&1", " | head -n 2\n", " | head $(echo 1)"):
+            self.assertIsNone(self.invoke("rg -n x src" + suffix), suffix)
+        self.policy.write_text('["rg --files <directory>"]')
+        self.assertIsNone(self.invoke("rg -n x src | head"))
 
     def test_edited_policy_remains_an_allowlist(self):
         self.policy.write_text('["git status"]')
