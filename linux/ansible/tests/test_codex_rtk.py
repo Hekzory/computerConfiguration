@@ -28,7 +28,6 @@ EXAMPLES = {
     "gh run view <number> --log-failed": "gh run view 123 --log-failed",
     "rg --files <directory>": "rg --files src",
     "rg -l <word> <directory>": "rg -l word src",
-    "rg -n <word> <directory>": "rg -n word src",
     "grep -Rn <word> <directory>": "grep -Rn word src",
     "find <directory> -type f": "find src -type f",
     "gh api <endpoint>": "gh api repos/owner/project",
@@ -37,7 +36,7 @@ EXAMPLES = {
     "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
     "rg --files <file-options>": "rg --files --hidden -g '!*.lock' src",
     "rg -l <pattern> <directory>": "rg -l 'word|term' src",
-    "rg -n <pattern> <directory>": "rg -n 'word|term' src",
+    "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
     "git ls-files -- <directory>...": "git ls-files -- src docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD src docs",
@@ -132,6 +131,26 @@ class Gate(unittest.TestCase):
                 self.assertEqual(executed.stderr, b"")
         self.assertIn("view", self.invoke("rg --files ."))
 
+    @patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "rg -n <search-options>"})
+    def test_search_only_accepts_static_arguments_and_globs(self):
+        (self.project / "a b").mkdir()
+        for command in (
+            "rg -n word", "rg -n word src", "rg -n 'two words' 'a b'",
+            r"rg -n -g '*.py' '\bfoo\s+(bar|baz)$' src 'a b' --glob='!test *'",
+            r"rg -n 'точное совпадение' -g '*.rs' --iglob 'foo/*' src",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("view", self.invoke(command))
+        for command in (
+            "rg -n", "rg -n '' src", "rg -n word file", "rg -n word missing", "rg -n -g '*.py'",
+            "rg -n word --pre tool", "rg -n word --json", "rg -n -e word", "rg -n word -g",
+            "rg -n word -g '--hidden'", "rg -n word -g *.py", "rg -n word --glob=",
+            "rg -n '\t' src", "rg -n word | head", "rg -n word $(pwd)", 'rg -n "$var" src',
+            "rg -n foo ~/src", "rg -n foo -g '*.py' && echo extra", "rg -n foo src >out",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.invoke(command))
+
     def test_edited_policy_remains_an_allowlist(self):
         self.policy.write_text('["git status"]')
         self.assertIn("view", self.invoke("git status"))
@@ -172,7 +191,7 @@ class Gate(unittest.TestCase):
                         "rg --files file", "rg --files absent",
                         "rg --files src | head", "gh pr checks 123 && true",
                         'rg --files -g "$pattern"', "rg --files -g *.txt",
-                        "rg -n 'two words' src", "grep -Rn word --", "find src -exec echo {}",
+                        "rg -n 'two words' --json src", "grep -Rn word --", "find src -exec echo {}",
                         "gh api graphql", "gh api /graphql", "gh api repos/example -X POST",
                         "gh api repos/example --paginate", "gh api repos/example --include",
                         "gh api repos/example --jq .", "glab api projects/123 --paginate --slurp",
@@ -193,7 +212,8 @@ class Gate(unittest.TestCase):
             ("rg --files -0", "rg --files <file-options>"),
             ("rg --files '--hidden src'", "rg --files <file-options>"),
             ("rg --files --pre /bin/sh", "rg --files <file-options>"),
-            ("rg -n 'word|term src' src", "rg -n <pattern> <directory>"),
+            ("rg -n 'word|term src' --json", "rg -n <search-options>"),
+            ("gh api GraphQL", "gh api <endpoint>"),
             ("go test -race ./... -exec true", "go test <test-options>"),
             ("go test -run -c ./...", "go test <test-options>"),
             ("journalctl --no-pager -n 40 -f", "journalctl <tail-options>"),
@@ -256,6 +276,16 @@ class Configuration(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.rules = self.home / ".codex/hooks/rtk-allowlist.json"
+        self.rules.parent.mkdir(parents=True)
+
+    def install(self):
+        return configure.configure_policy(
+            self.home, FILES / "rtk-native/filters.toml", FILES / "rtk-filters.toml", FILES / "rtk-allowlist.json",
+        )
 
     def test_installs_bundled_filters_and_trusts_only_their_digest(self):
         defaults = FILES / "rtk-native/filters.toml"
@@ -275,7 +305,7 @@ class Configuration(unittest.TestCase):
                     trusted["/other.toml"] = {"sha256": "a" * 64, "trusted_at": "2026-01-01T00:00:00Z"}
                     store.write_text(json.dumps({"version": 1, "trusted": trusted}))
 
-                self.assertTrue(configure.configure_filters(self.home, defaults, legacy))
+                self.assertTrue(self.install())
                 self.assertEqual(path.read_bytes(), defaults.read_bytes())
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 original = store.read_bytes()
@@ -283,16 +313,15 @@ class Configuration(unittest.TestCase):
                 installed = trust["trusted"].pop(str(path.resolve()))
                 self.assertEqual(installed["sha256"], sha256(path.read_bytes()).hexdigest())
                 self.assertEqual(trust["trusted"], trusted)
-                self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                self.assertFalse(self.install())
                 self.assertEqual(store.read_bytes(), original)
 
                 store.write_text(json.dumps(trust))
                 untrusted = store.read_bytes()
-                self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                self.assertFalse(self.install())
                 self.assertEqual(store.read_bytes(), untrusted)
 
     def test_preserves_local_filter_files_and_leaves_them_untrusted(self):
-        defaults = FILES / "rtk-native/filters.toml"
         legacy = FILES / "rtk-filters.toml"
         path = self.home / ".config/rtk/filters.toml"
         path.parent.mkdir(parents=True)
@@ -300,66 +329,118 @@ class Configuration(unittest.TestCase):
             for content in (b"", legacy.read_bytes() + b"# local choice\n", b"[filters.local]\n"):
                 with self.subTest(content=content):
                     path.write_bytes(content)
-                    self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+                    self.assertFalse(self.install())
                     self.assertEqual(path.read_bytes(), content)
             path.unlink()
             path.symlink_to(legacy)
-            self.assertFalse(configure.configure_filters(self.home, defaults, legacy))
+            self.assertFalse(self.install())
             self.assertTrue(path.is_symlink())
         self.assertFalse((self.home / ".local/share/rtk/trusted_filters.json").exists())
 
-    def test_native_policy_upgrade_requires_previous_trust(self):
-        defaults = FILES / "rtk-native/filters.toml"
-        legacy = FILES / "rtk-filters.toml"
+    def test_policy_requires_exact_bytes_and_existing_trust(self):
         path = self.home / ".config/rtk/filters.toml"
         store = self.home / ".local/share/rtk/trusted_filters.json"
-        previous = "schema_version = 1\n# Previous bundled filters\n"
-        old_digest = sha256(previous.encode()).hexdigest()
-        new_digest = sha256(defaults.read_bytes()).hexdigest()
+        previous = b"schema_version = 1\n# Previous bundled filters\n"
+        old_digest = sha256(previous).hexdigest()
+        desired = (FILES / "rtk-native/filters.toml").read_bytes()
+        new_digest = sha256(desired).hexdigest()
         key = str(path)
         path.parent.mkdir(parents=True)
         store.parent.mkdir(parents=True)
-        with patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}), \
-             patch.object(configure, "PREVIOUS_FILTERS_SHA256", old_digest):
-            for digest, upgraded in ((None, False), (old_digest, True), (new_digest, True)):
-                with self.subTest(digest=digest):
-                    path.write_text(previous)
-                    store.write_text(json.dumps({"version": 1, "trusted": (
-                        {key: {"sha256": digest, "trusted_at": "2026-01-01T00:00:00Z"}} if digest else {}
-                    )}))
-                    self.assertEqual(configure.configure_filters(self.home, defaults, legacy), upgraded)
-                    self.assertEqual(path.read_text(), defaults.read_text() if upgraded else previous)
-                    entries = json.loads(store.read_text())["trusted"]
-                    self.assertEqual(entries.get(key, {}).get("sha256"), new_digest if upgraded else None)
+        for original, digest, upgraded in (
+            (previous, None, False), (previous, old_digest, True),
+            (previous, new_digest, True), (desired, new_digest, True), (desired, None, False),
+            (previous.replace(b"\n", b"\r\n"), old_digest, False),
+            (previous + b"# edit\n", old_digest, False), (previous, "a" * 64, False),
+        ):
+            with self.subTest(digest=digest, original=original[:40]), \
+                 patch.object(configure, "PREVIOUS_FILTERS_SHA256", {old_digest}):
+                path.write_bytes(original)
+                store.write_text(json.dumps({"version": 1, "trusted": (
+                    {key: {"sha256": digest, "trusted_at": "2026-01-01T00:00:00Z"}} if digest else {}
+                )}))
+                self.rules.write_text(json.dumps(configure.LEGACY_ALLOWLIST))
+                before = [p.read_bytes() for p in (path, store, self.rules)]
+                self.assertEqual(self.install(), upgraded)
+                if upgraded:
+                    self.assertEqual(path.read_bytes(), desired)
+                    self.assertEqual(self.rules.read_bytes(), (FILES / self.rules.name).read_bytes())
+                    self.assertEqual(json.loads(store.read_bytes())["trusted"][key]["sha256"], new_digest)
+                else:
+                    self.assertEqual([p.read_bytes() for p in (path, store, self.rules)], before)
+                self.assertFalse(self.install())
+
+    def test_concurrent_untrust_stops_allowlist_update(self):
+        path = self.home / ".config/rtk/filters.toml"
+        store = self.home / ".local/share/rtk/trusted_filters.json"
+        replace = configure.replace_snapshot
+
+        def revoke_after_filters(target, desired, expected):
+            replace(target, desired, expected)
+            if target == path:
+                store.write_text('{"version":1,"trusted":{}}')
+
+        with (
+            patch.object(configure, "replace_snapshot", side_effect=revoke_after_filters),
+            self.assertRaisesRegex(ValueError, "changed during update"),
+        ):
+            self.install()
+        self.assertFalse(self.install())
+        self.assertFalse(self.rules.exists())
+        self.assertEqual(json.loads(store.read_bytes())["trusted"], {})
+
+    def test_crlf_change_during_replacement_aborts(self):
+        path = self.home / ".config/rtk/filters.toml"
+        path.parent.mkdir(parents=True)
+        original = (FILES / "rtk-filters.toml").read_bytes()
+        path.write_bytes(original)
+        crlf = original.replace(b"\n", b"\r\n")
+        replace = configure.replace_snapshot
+
+        def edit_before_replace(target, desired, expected):
+            if target == path:
+                path.write_bytes(crlf)
+            replace(target, desired, expected)
+
+        with (
+            patch.object(configure, "replace_snapshot", side_effect=edit_before_replace),
+            self.assertRaisesRegex(ValueError, "changed during update"),
+        ):
+            self.install()
+        self.assertEqual(path.read_bytes(), crlf)
+        self.assertFalse(self.rules.exists())
+        self.assertFalse(self.install())
 
     def test_allowlist_is_seeded_and_legacy_default_is_upgraded(self):
-        path = self.home / "rtk-allowlist.json"
+        path = self.rules
         defaults = FILES / path.name
-        self.assertTrue(configure.configure_allowlist(path, defaults))
+        self.assertTrue(self.install())
         self.assertEqual(path.read_bytes(), defaults.read_bytes())
-        self.assertFalse(configure.configure_allowlist(path, defaults))
+        self.assertFalse(self.install())
         path.write_text(json.dumps(configure.LEGACY_ALLOWLIST))
-        self.assertTrue(configure.configure_allowlist(path, defaults))
+        self.assertTrue(self.install())
         self.assertEqual(path.read_bytes(), defaults.read_bytes())
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_allowlist_preserves_user_choices(self):
-        path = self.home / "rtk-allowlist.json"
+        path = self.rules
         for value in ("[]", "{ malformed", '["git status"]',
                       '[{"command":"git status","executable":"/usr/bin/git"}]'):
             with self.subTest(value=value):
                 path.write_text(value)
-                self.assertFalse(configure.configure_allowlist(path, FILES / path.name))
+                self.assertFalse(self.install())
                 self.assertEqual(path.read_text(), value)
+                self.assertFalse((self.home / ".config/rtk/filters.toml").exists())
+                self.assertFalse((self.home / ".local/share/rtk/trusted_filters.json").exists())
 
     def test_upgrades_previous_native_allowlist(self):
-        path = self.home / "rtk-allowlist.json"
+        path = self.rules
         defaults = FILES / path.name
         previous = ["git status", "go test ./..."]
         digest = sha256(json.dumps(previous, separators=(",", ":")).encode()).hexdigest()
         path.write_text(json.dumps(previous, indent=4))
-        with patch.object(configure, "PREVIOUS_ALLOWLIST_SHA256", digest):
-            self.assertTrue(configure.configure_allowlist(path, defaults))
+        with patch.object(configure, "PREVIOUS_ALLOWLIST_SHA256", {digest}):
+            self.assertTrue(self.install())
         self.assertEqual(path.read_bytes(), defaults.read_bytes())
 
     def test_migrates_history_once_and_keeps_user_toml(self):
@@ -433,7 +514,7 @@ class Configuration(unittest.TestCase):
     def test_codex_trust_only_targets_the_installed_hook_and_appends_history(self):
         home = self.home
         codex = home / ".codex"
-        codex.mkdir()
+        codex.mkdir(exist_ok=True)
         (codex / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = ["/existing"]\n')
         hooks_file = codex / "hooks.json"
         audit = self.home / "requests.json"

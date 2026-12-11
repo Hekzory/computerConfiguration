@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
 import subprocess
@@ -24,7 +25,9 @@ def install_user_filters(config, env):
     config.parent.mkdir(parents=True)
     config.write_bytes(legacy.read_bytes())
     with patch.dict(os.environ, env, clear=True):
-        assert configure.configure_filters(Path(env["HOME"]), Path(__file__).with_name("filters.toml"), legacy)
+        assert configure.configure_policy(
+            Path(env["HOME"]), Path(__file__).with_name("filters.toml"), legacy, FILES / "rtk-allowlist.json",
+        )
 
 
 # Each symbolic entry gets one concrete argv. Literal entries use their own argv.
@@ -34,7 +37,6 @@ EXAMPLES = {
     "gh run view <number> --log-failed": "gh run view 123 --log-failed",
     "rg --files <directory>": "rg --files project/components/generated",
     "rg -l <word> <directory>": "rg -l word project/components/generated",
-    "rg -n <word> <directory>": "rg -n word project/components/generated",
     "grep -Rn <word> <directory>": "grep -Rn word project/components/generated",
     "find <directory> -type f": "find project/components/generated -type f",
     "gh api <endpoint>": "gh api repos/owner/project",
@@ -43,7 +45,7 @@ EXAMPLES = {
     "journalctl --no-pager -n <number>": "journalctl --no-pager -n 40",
     "rg --files <file-options>": "rg --files --hidden -g '!*.lock' project/components/generated",
     "rg -l <pattern> <directory>": "rg -l 'word|term' project/components/generated",
-    "rg -n <pattern> <directory>": "rg -n 'word|term' project/components/generated",
+    "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
     "git ls-files -- <directory>...": "git ls-files -- project/components/generated docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD project/components/generated docs",
@@ -63,7 +65,7 @@ GH_CHECKS = b"".join(
     f"job {n}\tpass\t7s\thttps://fixture.example/owner/project/actions/runs/12345/job/{n}\t\n".encode()
     for n in range(10)
 ) + b"no-op\tskipping\t0\t\t\n"
-PRETTY = b'{\n        "note"  : "exact  spaces",\n        "number" : 9007199254740993123\n}\n'
+PRETTY = json.dumps([{"note": "exact  spaces", "number": 9007199254740993123}] * 5, indent=4).encode()
 GO_RESULTS = b"".join(f"ok\texample.com/large-tree/components/subsystem/pkg{n:02}\t0.002s\n".encode()
                       for n in range(10))
 JOURNAL = b"Dec 07 12:34:56 lab service[111]: result accepted\n" * 10
@@ -72,7 +74,6 @@ JOURNAL = b"Dec 07 12:34:56 lab service[111]: result accepted\n" * 10
 TOOL = """#!/usr/bin/env python3
 import os
 from pathlib import Path
-import shlex
 import signal
 import sys
 Path(os.environ["RTK_TEST_CALLS"]).open("ab").write(b"x")
@@ -80,6 +81,10 @@ sys.stdout.buffer.write(Path(os.environ["RTK_TEST_OUT"]).read_bytes())
 sys.stdout.buffer.flush()
 sys.stderr.buffer.write(Path(os.environ["RTK_TEST_ERR"]).read_bytes())
 sys.stderr.buffer.flush()
+if os.environ.get("RTK_TEST_WAIT"):
+    sys.stdin.buffer.read(1)
+if os.environ.get("RTK_TEST_TAIL"):
+    sys.stdout.buffer.write(b"third")
 if os.environ["RTK_TEST_STATUS"] == "signal":
     os.kill(os.getpid(), signal.SIGTERM)
 sys.exit(int(os.environ["RTK_TEST_STATUS"]))
@@ -110,6 +115,7 @@ match_command = '^fixture-view inspect$'
 
 [filters.reconfigurable.view]
 min_savings_percent = 0
+min_savings_bytes = 0
 
 [filters.reconfigurable.view.operation]
 kind = "strip-exact-lines"
@@ -149,6 +155,18 @@ def main():
             stderr.write_bytes(warning)
             return run("view", "--", tools / argv[0], *argv[1:], RTK_TEST_STATUS=status, **extra)
 
+        def check_gate(argv, key):
+            selected = run("hook", "view-key", "--", *argv)
+            expected = (0, key) if key else (1, "")
+            assert (selected.returncode, selected.stdout.decode().strip()) == expected, (argv, selected)
+            event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(root),
+                     "tool_input": {"command": shlex.join(argv)}}
+            result = subprocess.run(
+                [sys.executable, FILES / "pretool-rtk.py", RTK], env=env, cwd=root,
+                input=json.dumps(event), text=True, capture_output=True, check=True, timeout=15,
+            )
+            assert bool(result.stdout) == bool(key), (argv, result)
+
         config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
         user_install = os.environ.get("RTK_TEST_USER_INSTALL") == "1"
         if user_install:
@@ -166,16 +184,23 @@ def main():
             ["rg", "--files", "-0"], ["find", ".", "-type", "f", "-delete"],
             ["git", "diff", "--name-only", "-z", "HEAD"],
             ["rg", "--files", "missing"], ["git", "status", "--porcelain"],
+            ["journalctl", "--no-pager"], ["journalctl", "-b"], ["journalctl", "-n", "40"],
+            ["journalctl", "--since", "now --no-pager -n 40"],
+            ["journalctl", "--no-pager -n 40"], ["journalctl", "--no-pager", "--lines=0"],
+            ["rg", "--files", "roles files"], ["git", "ls-files", "--", "roles files"],
+            ["rg", "-n", "-g", "*.py"], ["rg", "-n", "word", "--json"],
+            ["rg", "-n", "word", "--pre", "tool"], ["rg", "-n", "word", "-g"],
+            ["rg", "-n", "word", "calls"], ["rg", "-n", "word", "--glob=--pre"],
+            ["go", "test", "-race ./..."],
         ):
-            assert run("hook", "view-key", "--", *argv).returncode == 1, argv
+            check_gate(argv, None)
         for key in policy:
             argv = shlex.split(EXAMPLES.get(key, key))
             tool = tools / argv[0]
             if not tool.exists():
                 tool.write_text(TOOL)
                 tool.chmod(0o700)
-            selected = run("hook", "view-key", "--", *argv)
-            assert (selected.returncode, selected.stdout.decode().strip()) == (0, key), (key, selected)
+            check_gate(argv, key)
             raw = payload(argv)
             view = invoke(argv, raw)
             assert (view.returncode, view.stderr) == (0, b""), (key, view)
@@ -185,6 +210,10 @@ def main():
         assert gain["total_commands"] == len(policy) and gain["total_saved"] > 0, gain
         assert calls.stat().st_size == len(policy), "some commands ran more than once"
         for argv, key in (
+            (["rg", "-n", "word", "project"], "rg -n <search-options>"),
+            (["rg", "-n", r"\bfoo\s+(bar|baz)$"], "rg -n <search-options>"),
+            (["rg", "-n", "-g", "*.py", "two words", "a", "b", "--iglob=!test *"], "rg -n <search-options>"),
+            (["git", "diff", "--name-only", "HEAD~1"], "git diff --name-only <revisions-and-paths>"),
             (["go", "test", "-race", "-count=1", "./..."], "go test <test-options>"),
             (["go", "test", "-run", "^(TestOne|TestTwo)$", "./pkg"], "go test <test-options>"),
             (["journalctl", "--user", "-u", "example.service", "--no-pager", "--lines=40"],
@@ -195,8 +224,46 @@ def main():
             (["rg", "--files", "project", "--glob=!*.lock", "--max-depth", "3"],
              "rg --files <file-options>"),
         ):
-            selected = run("hook", "view-key", "--", *argv)
-            assert (selected.returncode, selected.stdout.decode().strip()) == (0, key), selected
+            check_gate(argv, key)
+        assert invoke(["journalctl", "-b"], JOURNAL).stdout == JOURNAL
+        tiny = b"".join(f"configuration/file{n}.go\n".encode() for n in range(4))
+        (root / "configuration").mkdir()
+        assert invoke(["rg", "--files", "configuration"], tiny).stdout == tiny
+        search = ["rg", "-n", "text", "project"]
+        first = (ROOT_PATH + b"some file.txt:33:exact  text:77:\n") * 12
+        second = (ROOT_PATH + b"other.txt:17:another text\n") * 8
+        grouped = invoke(search, first + second + first).stdout
+        assert grouped.count(b"some file.txt:") == 2 and grouped.count(b"other.txt:") == 1, grouped
+        rows = iter(grouped.split(b"\n")[1:-1])
+        restored = bytearray()
+        for header in rows:
+            path, count = header.rsplit(" × ".encode(), 1)
+            for _ in range(int(count)):
+                restored.extend(json.loads(path).encode() + next(rows) + b"\n")
+        assert restored == first + second + first
+        for bad in (b"unrecognized\n", b"a:b:1:ambiguous\n", b"no newline", b"bad:\xff\n"):
+            assert invoke(search, first + bad).stdout == first + bad
+
+        # Merged output must retain the kernel's write order. For separate
+        # pipes, a diagnostic must release the pending stdout before exit.
+        stdout.write_bytes(b"first")
+        stderr.write_bytes(b"second")
+        command = [RTK, "view", "--", tools / "go", "test"]
+        io_env = {**env, "RTK_TEST_STATUS": "7", "RTK_TEST_TAIL": "1"}
+        merged = subprocess.run(command, env=io_env, cwd=root, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=15, check=False)
+        assert (merged.returncode, merged.stdout) == (7, b"firstsecondthird"), merged
+        with subprocess.Popen(command, env={**io_env, "RTK_TEST_WAIT": "1"}, cwd=root,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                for pipe, expected in ((proc.stderr, b"second"), (proc.stdout, b"first")):
+                    assert select.select([pipe], [], [], 5)[0], "buffered until child exit"
+                    assert os.read(pipe.fileno(), 16) == expected
+                assert proc.communicate(b"x", timeout=5) == (b"third", b"")
+                assert proc.returncode == 7
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         packages = ["go", "test", "-race", "./..."]
         for raw, status, diagnostic in (
             (GO_RESULTS + b"FAIL\texample.com/large-tree/failing\n", "1", b""),
@@ -215,6 +282,9 @@ def main():
         oversized = b"x" * (2 * 1024 * 1024 + 8)
         view = invoke(["git", "status"], oversized, b"y" * 100_000)
         assert (view.returncode, view.stdout, view.stderr) == (0, oversized, b"y" * 100_000)
+        for delta in (-1, 0, 1):
+            raw = b"[0" + b" " * (2 * 1024 * 1024 - 3 + delta) + b"]"
+            assert invoke(["gh", "api", "repo"], raw).stdout == (raw if delta > 0 else b"[0]")
         no_toml = invoke(["git", "status"], GIT_STATUS, RTK_NO_TOML="1")
         assert (no_toml.returncode, no_toml.stdout) == (0, GIT_STATUS)
         if user_install:

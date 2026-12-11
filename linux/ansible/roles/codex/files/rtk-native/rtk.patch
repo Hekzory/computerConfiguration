@@ -42,15 +42,33 @@
 +pub mod conservative_view;
 --- a/src/core/stream.rs
 +++ b/src/core/stream.rs
-@@ -825,0 +826,81 @@
-+/// A bounded byte-level view. Larger stdout and all stderr are streamed verbatim.
+@@ -825,0 +826,148 @@
++/// A single reader owns both child pipes. On the first diagnostic, flush
++/// earlier stdout and relay both channels without any further filtering.
++#[cfg(unix)]
 +pub fn run_byte_view(
 +    cmd: &mut Command,
 +    limit: usize,
 +    transform: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 +    label: &str,
 +) -> Result<i32> {
-+    // Reap the child even if the caller closes its output pipe while we are reading.
++    use std::os::fd::AsRawFd;
++    use std::os::unix::fs::MetadataExt;
++    use std::os::unix::process::CommandExt;
++
++    // Splitting 2>&1 into two pipes would lose the kernel's write order.
++    // If we cannot distinguish the destinations, leave them inherited.
++    let distinct = match (
++        std::fs::metadata("/proc/self/fd/1"),
++        std::fs::metadata("/proc/self/fd/2"),
++    ) {
++        (Ok(a), Ok(b)) => (a.dev(), a.ino()) != (b.dev(), b.ino()),
++        _ => false,
++    };
++    if !distinct {
++        return Err(cmd.exec().into());
++    }
++
 +    struct ChildGuard(std::process::Child);
 +    impl Drop for ChildGuard {
 +        fn drop(&mut self) {
@@ -71,30 +89,71 @@
 +    let relay = signal_relay::Relay::install(child.0.id());
 +    let mut stdout = child.0.stdout.take().context("missing stdout pipe")?;
 +    let mut stderr = child.0.stderr.take().context("missing stderr pipe")?;
-+    let diagnostics = std::thread::spawn(move || io::copy(&mut stderr, &mut io::stderr().lock()));
++    let mut fds = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
++        fd,
++        events: libc::POLLIN,
++        revents: 0,
++    });
 +    let mut captured = Vec::new();
++    let mut buf = [0u8; 16384];
++    let mut passthrough = false;
 +    let mut out = io::stdout().lock();
-+    stdout
-+        .by_ref()
-+        .take(limit as u64 + 1)
-+        .read_to_end(&mut captured)?;
-+    let oversized = captured.len() > limit;
-+    if oversized {
-+        out.write_all(&captured)?;
-+        out.flush()?;
-+        io::copy(&mut stdout, &mut out)?;
++    let mut err = io::stderr().lock();
++    while fds.iter().any(|p| p.fd >= 0) {
++        // SAFETY: both descriptors stay open, and poll gets the exact array length.
++        #[allow(unsafe_code)]
++        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
++        if ready < 0 {
++            let error = io::Error::last_os_error();
++            if error.kind() == io::ErrorKind::Interrupted {
++                continue;
++            }
++            return Err(error.into());
++        }
++        for (index, p) in fds.iter_mut().enumerate() {
++            if p.revents == 0 {
++                continue;
++            }
++            let diagnostic = index == 1;
++            let read = if diagnostic {
++                stderr.read(&mut buf)
++            } else {
++                stdout.read(&mut buf)
++            };
++            let n = match read {
++                Ok(0) => {
++                    p.fd = -1;
++                    continue;
++                }
++                Ok(n) => n,
++                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                Err(e) => return Err(e.into()),
++            };
++            if !passthrough && (diagnostic || captured.len() + n > limit) {
++                out.write_all(&captured)?;
++                out.flush()?;
++                captured.clear();
++                passthrough = true;
++            }
++            if diagnostic {
++                err.write_all(&buf[..n])?;
++                err.flush()?;
++            } else if passthrough {
++                out.write_all(&buf[..n])?;
++                out.flush()?;
++            } else {
++                captured.extend_from_slice(&buf[..n]);
++            }
++        }
 +    }
++    drop(err);
 +    let status = child.0.wait()?;
 +    let exit_code = status_to_exit_code(status);
-+    let diagnostics = diagnostics
-+        .join()
-+        .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
 +    let tracked = format!("rtk view {label}");
-+    if oversized {
-+        out.flush()?;
++    if passthrough {
 +        timer.track_passthrough(label, &tracked);
 +    } else {
-+        let filtered = if status.success() && diagnostics == 0 {
++        let filtered = if status.success() {
 +            transform(&captured)
 +        } else {
 +            None
@@ -109,9 +168,19 @@
 +    Ok(exit_code)
 +}
 +
++#[cfg(not(unix))]
++pub fn run_byte_view(
++    cmd: &mut Command,
++    _limit: usize,
++    _transform: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
++    _label: &str,
++) -> Result<i32> {
++    Ok(status_to_exit_code(cmd.status()?))
++}
++
++#[cfg(unix)]
 +fn finish_byte_view(status: std::process::ExitStatus) {
 +    die_by_relayed_signal();
-+    #[cfg(unix)]
 +    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
 +        #[allow(unsafe_code)]
 +        // nosemgrep: unsafe-block
@@ -120,8 +189,6 @@
 +            libc::raise(sig);
 +        }
 +    }
-+    #[cfg(not(unix))]
-+    let _ = status;
 +}
 +
 --- a/src/core/tracking.rs
@@ -241,7 +308,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,385 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -255,6 +322,8 @@
 +
 +use super::{shell, stream, toml_filter, user_env, utils};
 +
++mod arguments;
++
 +const LIMIT: usize = 2 * 1024 * 1024;
 +
 +static OTHER_CONTROL: LazyLock<Regex> =
@@ -267,7 +336,13 @@
 +    allowlist_key: Option<String>,
 +    #[serde(default = "default_minimum")]
 +    min_savings_percent: usize,
++    #[serde(default = "default_bytes")]
++    min_savings_bytes: usize,
 +    operation: OperationDef,
++}
++
++fn default_bytes() -> usize {
++    64
 +}
 +
 +fn default_minimum() -> usize {
@@ -299,6 +374,7 @@
 +pub struct View {
 +    allowlist_key: Option<String>,
 +    min_savings_percent: usize,
++    min_savings_bytes: usize,
 +    operation: Operation,
 +}
 +
@@ -352,6 +428,7 @@
 +        Ok(View {
 +            allowlist_key: self.allowlist_key,
 +            min_savings_percent: self.min_savings_percent,
++            min_savings_bytes: self.min_savings_bytes,
 +            operation,
 +        })
 +    }
@@ -380,6 +457,11 @@
 +
 +impl View {
 +    fn matches_arguments(&self, argv: &[OsString]) -> bool {
++        if let Some(key) = &self.allowlist_key
++            && !arguments::valid(key, argv)
++        {
++            return false;
++        }
 +        if let Operation::DirectoryPrefix(index) = self.operation {
 +            return argv.get(index).is_some_and(|arg| {
 +                arg.to_str()
@@ -390,6 +472,9 @@
 +    }
 +
 +    pub fn apply(&self, raw: &[u8], argv: &[OsString]) -> Option<Vec<u8>> {
++        if raw.len() < self.min_savings_bytes {
++            return None;
++        }
 +        let compact = match &self.operation {
 +            Operation::StripExactLines(lines) => raw
 +                .split_inclusive(|&byte| byte == b'\n')
@@ -414,6 +499,7 @@
 +            Operation::CompactJson => compact_json(raw)?,
 +        };
 +        (compact.len() < raw.len()
++            && raw.len() - compact.len() >= self.min_savings_bytes
 +            && compact.len() * 100 <= raw.len() * (100 - self.min_savings_percent))
 +            .then_some(compact)
 +    }
@@ -609,14 +695,128 @@
 +#[cfg(test)]
 +mod tests;
 --- /dev/null
++++ b/src/core/conservative_view/arguments.rs
+@@ -0,0 +1,110 @@
++//! Validate argv boundaries that cannot be recovered from match_command's display string.
++use regex::Regex;
++use std::ffi::OsString;
++use std::path::Path;
++use std::sync::LazyLock;
++
++pub(super) fn valid(key: &str, argv: &[OsString]) -> bool {
++    // User-defined keys for other tools keep their own TOML matching rules.
++    let prefix = key.split(' ').next().unwrap_or_default();
++    if !matches!(
++        prefix,
++        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "go" | "journalctl"
++    ) {
++        return true;
++    }
++    let Some((program, args)) = argv.split_first() else {
++        return false;
++    };
++    let Some(tool) = Path::new(program).file_name().and_then(|s| s.to_str()) else {
++        return false;
++    };
++    if tool != prefix {
++        return false;
++    }
++    let Some(args) = args.iter().map(|s| s.to_str()).collect::<Option<Vec<_>>>() else {
++        return false;
++    };
++    match key {
++        "rg -n <search-options>" => search(&args),
++        "journalctl <tail-options>" => journal(&args),
++        "journalctl --no-pager -n <number>" => {
++            matches!(args.as_slice(), ["--no-pager", "-n", _]) && journal(&args)
++        }
++        // All other bundled matches use one word per argument. In particular a
++        // quoted "--hidden src" must not look like a flag followed by a path.
++        _ => args
++            .iter()
++            .all(|arg| !arg.is_empty() && !arg.contains(char::is_whitespace)),
++    }
++}
++
++fn search(args: &[&str]) -> bool {
++    let Some(rest) = args.strip_prefix(&["-n"]) else {
++        return false;
++    };
++    // Same printable arguments as Python str.isprintable(), including ASCII space.
++    static INVALID: LazyLock<Regex> =
++        LazyLock::new(|| Regex::new(r"[[\p{C}\p{Z}]&&[^ ]]").unwrap());
++    let mut args = rest.iter().copied();
++    let mut positional = Vec::new();
++    while let Some(arg) = args.next() {
++        let (flag, inline) = arg
++            .split_once('=')
++            .map_or((arg, None), |(k, v)| (k, Some(v)));
++        let value = if matches!(flag, "-g" | "--glob" | "--iglob") {
++            inline.or_else(|| args.next()).unwrap_or_default()
++        } else {
++            positional.push(arg);
++            arg
++        };
++        if value.is_empty() || value.starts_with('-') || INVALID.is_match(value) {
++            return false;
++        }
++    }
++    // A single named file usually has no path prefix in rg's output.
++    match positional.as_slice() {
++        [] => false,
++        [_, path] => Path::new(path).is_dir(),
++        _ => true,
++    }
++}
++
++fn journal(args: &[&str]) -> bool {
++    static UNIT: LazyLock<Regex> =
++        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$").unwrap());
++    static LITERAL: LazyLock<Regex> =
++        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_./:@+^\[][ -~]*$").unwrap());
++    let (mut bounded, mut no_pager) = (false, false);
++    let mut args = args.iter().copied();
++    while let Some(arg) = args.next() {
++        match arg {
++            "--no-pager" => {
++                no_pager = true;
++                continue;
++            }
++            "-b" | "-k" | "--user" | "--system" => continue,
++            _ => {}
++        }
++        let Some((flag, value)) = arg
++            .split_once('=')
++            .or_else(|| args.next().map(|v| (arg, v)))
++        else {
++            return false;
++        };
++        match flag {
++            "-n" | "--lines"
++                if !value.is_empty()
++                    && !value.starts_with('0')
++                    && value.bytes().all(|b| b.is_ascii_digit()) =>
++            {
++                bounded = true
++            }
++            "-u" | "--unit" if UNIT.is_match(value) => {}
++            "--since" | "--until" | "-g" | "--grep" if LITERAL.is_match(value) => {}
++            "-o" if matches!(value, "short" | "short-iso" | "short-iso-precise") => {}
++            _ => return false,
++        }
++    }
++    bounded && no_pager
++}
+--- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,314 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
 +    ViewDef {
 +        allowlist_key: None,
 +        min_savings_percent: 5,
++        min_savings_bytes: 0,
 +        operation,
 +    }
 +    .compile()
@@ -832,6 +1032,7 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            min_savings_percent: 101,
++            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPaths,
 +        }
 +        .compile()
@@ -841,6 +1042,7 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            min_savings_percent: 5,
++            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPrefixes {
 +                pattern: "^without-capture".into()
 +            },
@@ -852,9 +1054,73 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            min_savings_percent: 5,
++            min_savings_bytes: 0,
 +            operation: OperationDef::DirectoryPrefix { argument: 0 },
 +        }
 +        .compile()
 +        .is_err()
 +    );
++}
++
++#[test]
++fn view_requires_both_relative_and_absolute_savings() {
++    let view = toml::from_str::<ViewDef>("[operation]\nkind = 'compact-json'\n")
++        .unwrap()
++        .compile()
++        .unwrap();
++    let input = |spaces: usize, payload: usize| {
++        format!("[{}\"{}\"]", " ".repeat(spaces), "x".repeat(payload)).into_bytes()
++    };
++    assert!(view.apply(&input(63, 10), &[]).is_none());
++    assert_eq!(view.apply(&input(64, 10), &[]).unwrap(), input(0, 10));
++    assert!(view.apply(&input(64, 2000), &[]).is_none());
++}
++
++#[test]
++fn numbered_search_groups_full_file_names_without_reordering() {
++    let pattern = r"^(?P<prefix>[^:\t\r\n]+:)[0-9]+:.*$";
++    let first = "src/long folder/file name.rs:10:  exact:123:match\n".repeat(12);
++    let second = "docs/example.md:7:another match\n".repeat(8);
++    let raw = format!("{first}{second}{first}");
++    let out = group(pattern, raw.as_bytes()).unwrap();
++    assert_eq!(
++        String::from_utf8_lossy(&out)
++            .matches("file name.rs:")
++            .count(),
++        2
++    );
++    assert_eq!(restore_groups(out), raw.as_bytes());
++    assert!(group(pattern, format!("{raw}unexpected line\n").as_bytes()).is_none());
++}
++
++#[test]
++fn validate_search_and_journal_before_joining_arguments() {
++    let valid = |key, args: &[&str]| {
++        arguments::valid(key, &args.iter().map(OsString::from).collect::<Vec<_>>())
++    };
++    let search = "rg -n <search-options>";
++    let logs = "journalctl <tail-options>";
++    assert!(valid(
++        search,
++        &["rg", "-n", "-g", "*.rs", r"a\s+b", "one path", "two"]
++    ));
++    assert!(!valid(search, &["rg", "-n", "a", "--pre", "foo"]));
++    assert!(!valid(search, &["rg", "-n", "a\tb"]));
++    assert!(valid(
++        logs,
++        &[
++            "journalctl",
++            "--since",
++            "2 hours ago",
++            "--no-pager",
++            "-n",
++            "5"
++        ]
++    ));
++    assert!(!valid(
++        logs,
++        &["journalctl", "--since", "now --no-pager -n 40"]
++    ));
++    assert!(!valid(logs, &["journalctl", "--no-pager", "--lines=0"]));
++    assert!(!valid(logs, &["journalctl", "-b"]));
 +}
