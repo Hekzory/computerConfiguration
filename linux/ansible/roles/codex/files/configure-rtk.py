@@ -56,7 +56,7 @@ def configure_history(home):
 
 
 def register_gate(path, command, legacy_command):
-    original = read_config(path)
+    original = snapshot(path)
     document = json.loads(original or "{}")
     groups = document.setdefault("hooks", {}).setdefault("PreToolUse", [])
     # Adopt only the existing pilot gate and the stock Codex RTK registration.
@@ -89,7 +89,7 @@ def register_gate(path, command, legacy_command):
     if document == json.loads(original or "{}"):
         return False
 
-    write_json(path, original, document)
+    replace_snapshot(path, json_bytes(document), {path: original})
     return True
 
 
@@ -99,40 +99,40 @@ LEGACY_ALLOWLIST = [
     "gh pr checks <number>",
     "rg --files <directory>",
 ]
-# Fingerprints of the first installed native policy. Advance only untouched
-# defaults when shipping additional views.
-PREVIOUS_ALLOWLIST_SHA256 = "06d3f7024f2c69857bfc13c20d22be57dab1795c717cd2eedfd0a06d8f429d33"
-PREVIOUS_FILTERS_SHA256 = "17b03a1fbead55519757042f493b690b084bcff19d675186413863771a1ac9f8"
+# Only known bundled policies can advance automatically. TOML trust is
+# byte-for-byte, while allowlists can have different JSON formatting.
+PREVIOUS_ALLOWLIST_SHA256 = {
+    "06d3f7024f2c69857bfc13c20d22be57dab1795c717cd2eedfd0a06d8f429d33",
+    "eae6dea5a758cb8155ee85299ce7e0e440169ac69ef2a01e4451d917a62f68a3",
+}
+PREVIOUS_FILTERS_SHA256 = {
+    "17b03a1fbead55519757042f493b690b084bcff19d675186413863771a1ac9f8",
+    "32a944209bdae6d4540c68233ff9346442f6145c114b28b8dd31a1e01c4e69c6",
+}
 
 
-def configure_allowlist(path, defaults):
-    # Existing edited rules, including a deliberate empty list, belong to the user.
+def snapshot(path):
     if path.is_symlink():
-        return False
-    original = read_config(path)
-    if path.exists():
-        try:
-            document = json.loads(original)
-            fingerprint = sha256(json.dumps(document, separators=(",", ":")).encode()).hexdigest()
-            if document != LEGACY_ALLOWLIST and fingerprint != PREVIOUS_ALLOWLIST_SHA256:
-                return False
-        except ValueError:
-            return False
-    write_json(path, original, json.loads(defaults.read_text()))
-    return True
+        raise ValueError(f"{path.name} is a symlink")
+    return path.read_bytes() if path.exists() else None
 
 
-def write_json(path, original, document):
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False,
-    ) as stream:
+def json_bytes(document):
+    return (json.dumps(document, indent=2) + "\n").encode()
+
+
+def replace_snapshot(path, desired, expected):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
-        json.dump(document, stream, indent=2)
-        stream.write("\n")
+        stream.write(desired)
     try:
-        if read_config(path) != original:
-            raise ValueError(f"{path.name} changed during update; retry")
+        # A concurrent edit or untrust must also stop the remaining writes.
+        for other, original in expected.items():
+            if snapshot(other) != original:
+                raise ValueError(f"{other.name} changed during update; retry")
         temporary.replace(path)
+        expected[path] = desired
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -142,42 +142,54 @@ def rtk_directory(home, variable, default):
     return (root if root.is_absolute() else home / default) / "rtk"
 
 
-def configure_filters(home, defaults, legacy):
+def configure_policy(home, defaults, legacy, allowlist):
     path = rtk_directory(home, "XDG_CONFIG_HOME", ".config") / "filters.toml"
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        return False
-
-    original = read_config(path)
-    desired = defaults.read_text()
-    if original == desired:
-        return False
-    previous_digest = sha256(original.encode()).hexdigest()
-    upgrades_native = previous_digest == PREVIOUS_FILTERS_SHA256
-    if path.exists() and original != legacy.read_text() and not upgrades_native:
-        return False
-    tomllib.loads(desired)
-    digest = sha256(desired.encode()).hexdigest()
-
-    # RTK 1.3.0 trusts a canonical path and a full content hash. Register only
-    # the packaged bytes so a concurrent edit cannot become trusted by install.
     store = rtk_directory(home, "XDG_DATA_HOME", ".local/share") / "trusted_filters.json"
-    previous = read_config(store)
-    trust = json.loads(previous) if previous else {"version": 1, "trusted": {}}
+    rules = home / ".codex/hooks/rtk-allowlist.json"
+    paths = (path, store, rules)
+    if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in paths):
+        return False
+
+    expected = {p: snapshot(p) for p in paths}
+    approved = json.loads(allowlist.read_bytes())
+    if expected[rules] is not None:
+        try:
+            current = json.loads(expected[rules])
+        except ValueError:
+            return False
+        fingerprint = sha256(json.dumps(current, separators=(",", ":")).encode()).hexdigest()
+        if current not in (approved, LEGACY_ALLOWLIST) and fingerprint not in PREVIOUS_ALLOWLIST_SHA256:
+            return False
+    else:
+        current = None
+
+    original = expected[path]
+    desired = defaults.read_bytes()
+    tomllib.loads(desired.decode("utf-8"))
+    digest = sha256(desired).hexdigest()
+    trust = json.loads(expected[store]) if expected[store] is not None else {"version": 1, "trusted": {}}
     key = str(path.resolve())
     trusted_digest = trust["trusted"].get(key, {}).get("sha256")
-    if upgrades_native and trusted_digest not in (previous_digest, digest):
-        return False
+    if original is not None and original != legacy.read_bytes():
+        previous_digest = sha256(original).hexdigest()
+        if original != desired and previous_digest not in PREVIOUS_FILTERS_SHA256:
+            return False
+        if trusted_digest not in (previous_digest, digest):
+            return False
+
+    # Trust precisely the packaged bytes first. A retry can finish after
+    # either replacement without reviving an explicitly revoked trust entry.
     if trusted_digest != digest:
         trust["trusted"][key] = {
             "sha256": digest,
             "trusted_at": datetime.now(timezone.utc).isoformat(),
         }
-        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_json(store, previous, trust)
-
-    # Trust is recorded first. A retry can finish an interrupted migration,
-    # and later user edits or an explicit rtk untrust survive reruns.
-    return write_config(path, original, desired)
+        replace_snapshot(store, json_bytes(trust), expected)
+    if original != desired:
+        replace_snapshot(path, desired, expected)
+    if current != approved:
+        replace_snapshot(rules, json_bytes(approved), expected)
+    return original != desired or current != approved
 
 
 def configure_codex(home, hooks_file, command, history):
@@ -274,11 +286,9 @@ def main():
     ])
     try:
         definitions = Path(__file__).parent
-        filters_changed = configure_filters(
+        policy_changed = configure_policy(
             home, definitions / "rtk-native-filters.toml", definitions / "rtk-legacy-filters.toml",
-        )
-        allowlist_changed = configure_allowlist(
-            home / ".codex/hooks/rtk-allowlist.json", definitions / "rtk-allowlist.json",
+            definitions / "rtk-allowlist.json",
         )
         history_changed, history = configure_history(home)
         gate_changed = register_gate(hooks_file, command, legacy)
@@ -288,7 +298,7 @@ def main():
             config_changed = configure_roots_offline(home / ".codex/config.toml", history)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, queue.Empty) as err:
         sys.exit(f"Codex RTK setup failed ({type(err).__name__}): {err}")
-    changed = filters_changed or allowlist_changed or history_changed or gate_changed or config_changed
+    changed = policy_changed or history_changed or gate_changed or config_changed
     print("updated" if changed else "unchanged")
 
 
