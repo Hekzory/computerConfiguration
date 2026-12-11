@@ -60,7 +60,7 @@ codex_otel_token_paths:
   - "{{ user_home }}/.claude/otel-token"
 
 # Pin the native OSS build and verify each release archive.
-codex_rtk_release: codex-rtk-v1.3.0-3
+codex_rtk_release: codex-rtk-v1.3.0-4
 codex_rtk_checksums:
-  x86_64: 7d3913b0c7a6a331dd471d167226c701abf9c2111b2ff431d6f8e315e52ad402
-  aarch64: 24d5f8adc6ab4db6e85fd06f70f62335d86dd80506541cca710aa73597129757
+  x86_64: e2c870240633020c67fcb8b8723a2be1dcdc107d03aaeeb1b5b69b863d5c41e7
+  aarch64: 8667b321faa71b9832dc7a6576a44627f51962b1614f2383d5bb06429c35ede1
