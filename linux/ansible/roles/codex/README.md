@@ -174,7 +174,8 @@ standalone Bash commands.
 | Commands | Output change |
 | --- | --- |
 | `rg --files` with optional roots, glob filters, or `--max-depth` | Groups consecutive paths by directory. A single directory argument still uses the shared prefix view. |
-| `rg -l/-n <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
+| `rg -n` with a pattern, optional paths and `-g`, `--glob` or `--iglob` | Groups consecutive matches by filename, preserving line numbers, text and order. Single-quote regexes and paths containing spaces. A single explicit path must be a directory. |
+| `rg -l <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
 | `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
 | `git ls-tree -r --name-only`, `git ls-files`, `git diff --name-only`, and `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. Selected forms accept explicit revisions, paths, or the existing staged and untracked flags. |
 | `gh pr checks <number>` | Abbreviates a shared URL prefix. Every check remains in the output. |
@@ -186,18 +187,21 @@ standalone Bash commands.
 The hook accepts bare arguments from its restricted alphabet and static
 single-quoted arguments. See [`files/rtk-allowlist.json`](files/rtk-allowlist.json)
 and [`files/pretool-rtk.py`](files/pretool-rtk.py) for the accepted forms.
-Recognized views buffer up to 2 MiB of stdout and forward stderr as it arrives.
-They replay original stdout on nonzero exit, diagnostics, unexpected output or
-a larger stream. Short outputs with little to gain keep their original layout.
+Recognized views buffer up to 2 MiB of stdout. On the first diagnostic they
+flush pending stdout and forward both streams directly. Merged streams
+(`2>&1`) bypass filtering to preserve write order. Nonzero exits, unexpected
+formats and larger streams retain their original stdout. By default a view
+must save at least 64 bytes and 5% of the input. The status rule waives the
+percentage threshold.
 Use `RTK_DISABLED=1` for native output, including when you need full URLs or
 unmodified filenames for downstream processing. Pipelines, shell chaining and
 interactive commands run directly.
 
 The role seeds `~/.codex/hooks/rtk-allowlist.json` and installs the native
 TOML rules in `~/.config/rtk/filters.toml` for new installations and profiles
-with the previous shipped template. The same migration trusts the bundled
-file by content hash. Edited allowlists, local filters and trust choices
-survive reruns. If you already manage your filters file, you can copy views
+with previous shipped defaults. Upgrades require the exact trusted bytes of
+the native filter file. Local edits to either policy file or revoked trust
+stop both upgrades. If you already manage your filters file, you can copy views
 from the [bundled TOML](files/rtk-native/filters.toml). To use a custom TOML
 filter, add a rule with an exact `match_command` and review it with
 `rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
@@ -239,6 +243,7 @@ match_command = '^rg --files src$'
 [filters.short-paths.view]
 allowlist_key = "rg --files <directory>"
 min_savings_percent = 10
+min_savings_bytes = 128
 
 [filters.short-paths.view.operation]
 kind = "directory-prefix"

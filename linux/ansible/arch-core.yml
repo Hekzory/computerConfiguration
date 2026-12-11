@@ -652,6 +652,15 @@
       loop:
         - iTCO_wdt
         - sp5100_tco
+    - name: Create the systemd manager drop-in directory (headless only)
+      become: true
+      when: not (is_wsl | bool) and (is_headless | bool)
+      ansible.builtin.file:
+        path: /etc/systemd/system.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
     - name: Arm systemd hardware watchdog (headless only)
       become: true
       when: not (is_wsl | bool) and (is_headless | bool)

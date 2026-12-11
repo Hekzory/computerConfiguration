@@ -89,7 +89,7 @@ jobs:
         uses: JohnnyMorganz/stylua-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: v2.5.2
+          version: v2.6.0
           args: --check linux/ansible/user_home/.config/nvim/init.lua
 
   powershell:

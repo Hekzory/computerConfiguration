@@ -123,14 +123,15 @@ kind = "directory-prefix"
 argument = 3
 
 [filters.rg-match-lines]
-match_command = '^rg -n [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
+# The view validates the unjoined argv, including glob values and paths.
+match_command = '^rg -n .+$'
 
 [filters.rg-match-lines.view]
-allowlist_key = "rg -n <word> <directory>"
+allowlist_key = "rg -n <search-options>"
 
 [filters.rg-match-lines.view.operation]
-kind = "directory-prefix"
-argument = 3
+kind = "group-prefixes"
+pattern = '^(?P<prefix>[^:\t\r\n]+:)[0-9]+:.*$'
 
 [filters.grep-match-lines]
 match_command = '^grep -Rn [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
@@ -233,17 +234,6 @@ allowlist_key = "rg -l <pattern> <directory>"
 kind = "directory-prefix"
 argument = 3
 
-[filters.rg-match-lines-pattern]
-match_command = '^rg -n [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
-exclude_command = '^rg -n [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
-
-[filters.rg-match-lines-pattern.view]
-allowlist_key = "rg -n <pattern> <directory>"
-
-[filters.rg-match-lines-pattern.view.operation]
-kind = "directory-prefix"
-argument = 3
-
 [filters.git-index-paths]
 match_command = '^git ls-files -- [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*(?: [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*)*$'
 
@@ -323,7 +313,8 @@ kind = "group-prefixes"
 pattern = '^(?P<prefix>(?:ok|\?)[ \t]+[A-Za-z0-9._~+/-]+/)[A-Za-z0-9._~+-]+[ \t]+(?:\(cached\)|[0-9.]+s|\[no test files\])$'
 
 [filters.journal-tail-options]
-match_command = '^journalctl(?: (?:--no-pager|-b|-k|--user|--system|(?:-n|--lines)(?:=| )[1-9][0-9]*|(?:-u|--unit)(?:=| )[A-Za-z0-9_][A-Za-z0-9_.@:-]*|-o(?:=| )short(?:-iso(?:-precise)?)?|(?:--since|--until|-g|--grep)(?:=| )[A-Za-z0-9_./:@+^\[][!-~]*(?: [A-Za-z0-9_][!-~]*)*))+$'
+# Native validation requires --no-pager and a positive limit in either order.
+match_command = '^journalctl .+$'
 exclude_command = '^journalctl --no-pager -n [1-9][0-9]*$'
 
 [filters.journal-tail-options.view]
