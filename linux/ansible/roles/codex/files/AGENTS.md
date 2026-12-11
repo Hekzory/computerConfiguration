@@ -3,6 +3,7 @@
 - Never select Luna models.
 - Always select reasoning effort of high or higher unless explicitly asked by the user. The user permits Codex's built-in lower effort levels for automatic memory extraction and consolidation only.
 - Complete the requested work, including necessary implementation and validation. Ask before adding unrelated features, documentation, configuration, or cleanup.
+- For Vitest runs, create worktrees under a writable workspace root or `/tmp` so Vitest can write its project-local cache. Use worktrees under `~/.codex/worktrees` when the active session grants write access to the worktree. Run Vitest in the sandbox before requesting escalation for cache writes.
 - For meaningful choices such as adopting a library or changing product behavior, present the alternatives and trade-offs with a recommendation before committing to one. Resolve checkable facts and routine implementation details directly.
 - Write PR titles and descriptions for readers who have not seen the conversation: explain the problem, change, and validation. Keep private chat references and instructions to the repository owner out of public text.
 - Keep bug reports focused on the environment, reproduction, expected and observed behavior, and relevant logs. Add a patch or a long diagnosis only when requested or required by the repository template.
