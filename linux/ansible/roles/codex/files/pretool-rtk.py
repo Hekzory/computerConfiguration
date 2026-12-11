@@ -9,10 +9,10 @@ import subprocess
 import sys
 
 ALLOWLIST = Path(__file__).with_name("rtk-allowlist.json")
-# Unquoted words keep the old alphabet. Single quotes add literal expressions
-# and globs without enabling any Bash expansions or command operators.
+# A tilde inside HEAD~1 is literal. Keep shell expansions out of unquoted
+# arguments, and accept regular expressions and globs inside single quotes.
 SIMPLE_COMMAND = re.compile(
-    r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: (?:[A-Za-z0-9_./:=,+%@-]|'[^'\x00-\x1f\x7f]*')+)*"
+    r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?: (?:[A-Za-z0-9_./:=,+%@-]|(?<=[A-Za-z0-9_])~|'[^'\x00-\x1f\x7f]*')+)*"
 )
 
 
@@ -55,6 +55,22 @@ OPTION_FORMS = {
 }
 
 
+def matches_rg_search(argv, cwd):
+    if argv[:2] != ["rg", "-n"]:
+        return False
+    positional = []
+    args = iter(argv[2:])
+    for arg in args:
+        option, equals, value = arg.partition("=")
+        if option in {"-g", "--glob", "--iglob"}:
+            arg = value if equals else next(args, "")
+        else:
+            positional.append(arg)
+        if not arg or arg.startswith("-") or not arg.isprintable():
+            return False
+    return bool(positional) and (len(positional) != 2 or (Path(cwd) / positional[1]).is_dir())
+
+
 def matches_option_form(argv, key):
     *prefix, _ = key.split()
     if argv[:len(prefix)] != prefix:
@@ -78,7 +94,11 @@ def matches_option_form(argv, key):
     return True
 
 
-def matches_allowlist_key(argv, key):
+def matches_allowlist_key(argv, key, cwd):
+    if key == "rg -n <search-options>":
+        return matches_rg_search(argv, cwd)
+    if argv[:2] in (["gh", "api"], ["glab", "api"]) and len(argv) > 2 and argv[2].lower() == "graphql":
+        return False
     if key in OPTION_FORMS:
         return matches_option_form(argv, key)
     if key == "git diff --name-only <revisions-and-paths>":
@@ -162,7 +182,9 @@ def main():
         )
         if result.returncode == 0:
             key = result.stdout.rstrip("\n")
-            if command not in approved and (key not in approved or not matches_allowlist_key([program, *args], key)):
+            if command not in approved and (
+                key not in approved or not matches_allowlist_key([program, *args], key, cwd)
+            ):
                 return
             updated = view_command(binary, command, program)
         else:
