@@ -8,7 +8,7 @@ match_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
 allowlist_key = "rg --files <directory>"
 
 [filters.rg-files.view.operation]
-kind = "directory-prefix"
+kind = "best-paths"
 argument = 2
 
 [filters.gh-run-log]
@@ -128,6 +128,7 @@ match_command = '^rg -n .+$'
 
 [filters.rg-match-lines.view]
 allowlist_key = "rg -n <search-options>"
+allow_head = true
 
 [filters.rg-match-lines.view.operation]
 kind = "group-prefixes"
@@ -221,7 +222,7 @@ exclude_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
 allowlist_key = "rg --files <file-options>"
 
 [filters.rg-file-options.view.operation]
-kind = "group-paths"
+kind = "best-paths"
 
 [filters.rg-match-files-pattern]
 match_command = '^rg -l [A-Za-z0-9_.^({\[][A-Za-z0-9_./:+=,@%|?*^$(){}\[\]!-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'

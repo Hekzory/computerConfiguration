@@ -1,37 +1,47 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -824,0 +825,6 @@
+@@ -824,0 +825,11 @@
 +    /// Execute an exact command with a conservative output view
 +    View {
++        /// Run HEAD -n LINES after the search. Pass HEAD immediately before the search argv.
++        #[arg(long, value_name = "LINES")]
++        head: Option<std::num::NonZeroU64>,
++        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
++        pipefail: bool,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1284,0 +1291,6 @@
+@@ -1284,0 +1296,9 @@
 +    /// Print the conservative view allowlist key for exact argv, without running it
 +    ViewKey {
++        /// Require an explicit post-head view for the search.
++        #[arg(long)]
++        head: bool,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1962,0 +1975,5 @@
-+
+@@ -1963,0 +1984,5 @@
 +    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
 +        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
 +        return core::conservative_view::execute(&argv, Some(view));
 +    }
-@@ -3692,0 +3710,8 @@
-+            HookCommands::ViewKey { args } => {
-+                if let Some(key) = core::conservative_view::key(&args) {
++
+@@ -3692,0 +3718,8 @@
++            HookCommands::ViewKey { args, head } => {
++                if let Some(key) = core::conservative_view::key(&args, head) {
 +                    println!("{key}");
 +                    0
 +                } else {
 +                    1
 +                }
 +            }
-@@ -3739,0 +3765,2 @@
+@@ -3738,0 +3772,4 @@
++        }
 +
-+        Commands::View { args } => core::conservative_view::run(&args)?,
++        Commands::View { args, head, pipefail } => {
++            core::conservative_view::run(&args, head, pipefail)?
 --- a/src/core/constants.rs
 +++ b/src/core/constants.rs
 @@ -12,0 +13 @@
@@ -308,7 +318,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,474 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -318,6 +328,7 @@
 +use std::fmt::Write as _;
 +use std::io::{self, IsTerminal};
 +use std::path::Path;
++use std::process::Command;
 +use std::sync::LazyLock;
 +
 +use super::{shell, stream, toml_filter, user_env, utils};
@@ -334,6 +345,8 @@
 +#[serde(deny_unknown_fields)]
 +pub struct ViewDef {
 +    allowlist_key: Option<String>,
++    #[serde(default)]
++    allow_head: bool,
 +    #[serde(default = "default_minimum")]
 +    min_savings_percent: usize,
 +    #[serde(default = "default_bytes")]
@@ -356,6 +369,7 @@
 +    DirectoryPrefix { argument: usize },
 +    GroupPrefixes { pattern: String },
 +    GroupPaths,
++    BestPaths { argument: Option<usize> },
 +    GroupUrlColumn { column: usize, row_pattern: String },
 +    CompactJson,
 +}
@@ -366,6 +380,7 @@
 +    DirectoryPrefix(usize),
 +    GroupPrefixes(Regex),
 +    GroupPaths,
++    BestPaths { argument: Option<usize> },
 +    GroupUrlColumn { column: usize, row_pattern: Regex },
 +    CompactJson,
 +}
@@ -373,6 +388,7 @@
 +#[derive(Debug)]
 +pub struct View {
 +    allowlist_key: Option<String>,
++    allow_head: bool,
 +    min_savings_percent: usize,
 +    min_savings_bytes: usize,
 +    operation: Operation,
@@ -413,6 +429,10 @@
 +                Operation::GroupPrefixes(pattern)
 +            }
 +            OperationDef::GroupPaths => Operation::GroupPaths,
++            OperationDef::BestPaths { argument: Some(0) } => {
++                return Err("best-paths argument is one-based".into());
++            }
++            OperationDef::BestPaths { argument } => Operation::BestPaths { argument },
 +            OperationDef::GroupUrlColumn {
 +                column,
 +                row_pattern,
@@ -427,6 +447,7 @@
 +        };
 +        Ok(View {
 +            allowlist_key: self.allowlist_key,
++            allow_head: self.allow_head,
 +            min_savings_percent: self.min_savings_percent,
 +            min_savings_bytes: self.min_savings_bytes,
 +            operation,
@@ -448,21 +469,30 @@
 +    toml_filter::find_matching_filter(&command)
 +}
 +
-+pub fn key(argv: &[OsString]) -> Option<&'static str> {
++pub fn key(argv: &[OsString], head: bool) -> Option<&'static str> {
 +    let filter = lookup(argv)?;
 +    let view = filter.view.as_ref()?;
-+    view.matches_arguments(argv)
++    view.matches_arguments(argv, head)
 +        .then(|| view.allowlist_key.as_deref().unwrap_or(&filter.name))
 +}
 +
 +impl View {
-+    fn matches_arguments(&self, argv: &[OsString]) -> bool {
++    fn matches_arguments(&self, argv: &[OsString], head: bool) -> bool {
++        if head
++            && !(self.allow_head && self.allowlist_key.as_deref() == Some("rg -n <search-options>"))
++        {
++            return false;
++        }
 +        if let Some(key) = &self.allowlist_key
 +            && !arguments::valid(key, argv)
 +        {
 +            return false;
 +        }
-+        if let Operation::DirectoryPrefix(index) = self.operation {
++        if let Operation::DirectoryPrefix(index)
++        | Operation::BestPaths {
++            argument: Some(index),
++        } = self.operation
++        {
 +            return argv.get(index).is_some_and(|arg| {
 +                arg.to_str()
 +                    .is_some_and(|value| !value.starts_with('-') && Path::new(value).is_dir())
@@ -492,6 +522,7 @@
 +            })?
 +            .into_bytes(),
 +            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::BestPaths { .. } => best_paths(view_text(raw)?)?.into_bytes(),
 +            Operation::GroupUrlColumn {
 +                column,
 +                row_pattern,
@@ -522,6 +553,35 @@
 +        output.push_str(line.strip_prefix(&prefix)?);
 +    }
 +    Some(output)
++}
++
++// Compare both reversible layouts on the same captured bytes. apply() then
++// compares the winner with the original, including all heading overhead.
++fn best_paths(text: &str) -> Option<String> {
++    let grouped = git_paths(text)?;
++    let mut lines = text.lines();
++    let first = lines.next()?;
++    let mut shared = first.len();
++    for line in lines {
++        shared = first
++            .bytes()
++            .take(shared)
++            .zip(line.bytes())
++            .take_while(|(a, b)| a == b)
++            .count();
++        if shared == 0 {
++            return Some(grouped);
++        }
++    }
++    // A byte prefix may end in the middle of a Unicode character. Slice
++    // the string only at a slash, which is always a character boundary.
++    if let Some(end) = first.as_bytes()[..shared].iter().rposition(|b| *b == b'/')
++        && let Some(common) = path_view(text, &first[..end])
++        && common.len() < grouped.len()
++    {
++        return Some(common);
++    }
++    Some(grouped)
 +}
 +
 +fn group_prefixes(text: &str, prefix_of: impl Fn(&str) -> Option<&str>) -> Option<String> {
@@ -665,27 +725,66 @@
 +    Some(output)
 +}
 +
-+pub fn run(argv: &[OsString]) -> Result<i32> {
++pub fn run(argv: &[OsString], head: Option<std::num::NonZeroU64>, pipefail: bool) -> Result<i32> {
++    if let Some(lines) = head {
++        let (head_program, search) = argv.split_first().context("expected head and rg")?;
++        anyhow::ensure!(!search.is_empty(), "expected a search command");
++        // A hashed executable can have a different basename. Still run
++        // the resolved pipeline once, leaving unrecognized tools unfiltered.
++        let view = if Path::new(head_program)
++            .file_name()
++            .is_some_and(|s| s == "head")
++        {
++            lookup(search).and_then(|filter| filter.view.as_ref())
++        } else {
++            None
++        };
++        // Bash connects the original tools before RTK sees any output. The
++        // script is constant. Even expressions containing shell syntax travel
++        // exclusively as positional arguments, never as command text.
++        let mut child = Command::new("/usr/bin/bash");
++        child.env_remove("BASH_ENV").env_remove("SHELLOPTS");
++        if pipefail {
++            child.args(["-o", "pipefail"]);
++        }
++        child
++            .args(["-c", r#""${@:3}" | "$1" -n "$2""#, "rtk-head"])
++            .arg(head_program)
++            .arg(lines.to_string())
++            .args(search);
++        return display(search, view, child, Some(lines));
++    }
 +    let view = lookup(argv).and_then(|filter| filter.view.as_ref());
 +    execute(argv, view)
 +}
 +
 +pub fn execute(argv: &[OsString], view: Option<&View>) -> Result<i32> {
 +    let (program, args) = argv.split_first().context("expected a command")?;
-+    let mut child = program.to_str().map_or_else(
-+        || std::process::Command::new(program),
-+        utils::resolved_command,
-+    );
++    let mut child = program
++        .to_str()
++        .map_or_else(|| Command::new(program), utils::resolved_command);
 +    child.args(args);
++    display(argv, view, child, None)
++}
++
++fn display(
++    argv: &[OsString],
++    view: Option<&View>,
++    mut child: Command,
++    head: Option<std::num::NonZeroU64>,
++) -> Result<i32> {
 +    let interactive =
 +        io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal();
 +    if let Some(view) = view
-+        && view.matches_arguments(argv)
++        && view.matches_arguments(argv, head.is_some())
 +        && !interactive
 +        && user_env::var("RTK_DISABLED").as_deref() != Some("1")
 +    {
 +        let visible: Vec<_> = argv.iter().map(|arg| arg.to_string_lossy()).collect();
-+        let label = shell::display_command(&visible);
++        let mut label = shell::display_command(&visible);
++        if let Some(lines) = head {
++            write!(label, " | head -n {lines}")?;
++        }
 +        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw, argv), &label)
 +    } else {
 +        Ok(stream::status_to_exit_code(child.status()?))
@@ -809,12 +908,13 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,341 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
 +    ViewDef {
 +        allowlist_key: None,
++        allow_head: false,
 +        min_savings_percent: 5,
 +        min_savings_bytes: 0,
 +        operation,
@@ -1031,6 +1131,7 @@
 +    assert!(
 +        ViewDef {
 +            allowlist_key: None,
++            allow_head: false,
 +            min_savings_percent: 101,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPaths,
@@ -1041,6 +1142,7 @@
 +    assert!(
 +        ViewDef {
 +            allowlist_key: None,
++            allow_head: false,
 +            min_savings_percent: 5,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPrefixes {
@@ -1053,6 +1155,7 @@
 +    assert!(
 +        ViewDef {
 +            allowlist_key: None,
++            allow_head: false,
 +            min_savings_percent: 5,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::DirectoryPrefix { argument: 0 },
@@ -1123,4 +1226,27 @@
 +    ));
 +    assert!(!valid(logs, &["journalctl", "--no-pager", "--lines=0"]));
 +    assert!(!valid(logs, &["journalctl", "-b"]));
++}
++
++#[test]
++fn best_paths_compares_common_prefix_groups_and_original() {
++    let one = "src/subdirectory/long name/α.txt\nsrc/subdirectory/long name/β.txt\n".repeat(12);
++    let common = best_paths(&one).unwrap();
++    assert_eq!(
++        common,
++        path_view(&one, "src/subdirectory/long name").unwrap()
++    );
++    let many = format!("{}{}", one, "./other/a-long-directory/γ.txt\n".repeat(12));
++    assert_eq!(best_paths(&many), git_paths(&many));
++    let mixed = format!("{}{}", one, "src/other/a-long-directory/γ.txt\n".repeat(12));
++    assert_eq!(best_paths(&mixed), git_paths(&mixed));
++    let exact = make(OperationDef::BestPaths { argument: None });
++    for raw in [
++        b"src/a\nsrc/b\n".as_slice(),
++        b"broken\x00\n",
++        b"no-newline",
++        b"tab\tname\n",
++    ] {
++        assert!(exact.apply(raw, &[]).is_none());
++    }
 +}
