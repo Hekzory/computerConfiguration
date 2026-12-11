@@ -4,6 +4,10 @@
     name: claude-code
     state: present
 
+- name: Claude - discover helpers and completions
+  ansible.builtin.set_fact:
+    claude_dotfile_tree: "{{ query('community.general.filetree', role_path + '/files/user_home/') }}"
+
 - name: Claude - create the user configuration directories
   ansible.builtin.file:
     path: "{{ user_home }}/{{ item.path }}"
@@ -11,10 +15,9 @@
     owner: "{{ the_user }}"
     group: "{{ the_user }}"
     mode: '0755'
-  loop: "{{ lookup('community.general.filetree', role_path + '/files/user_home/') }}"
+  loop: "{{ claude_dotfile_tree | selectattr('state', 'eq', 'directory') | list }}"
   loop_control:
     label: "{{ item.path }}"
-  when: item.state == 'directory'
 
 - name: Claude - deploy user helpers and completions
   ansible.builtin.copy:
@@ -23,10 +26,9 @@
     owner: "{{ the_user }}"
     group: "{{ the_user }}"
     mode: "{{ '0750' if item.path.endswith('.sh') else '0640' }}"
-  loop: "{{ lookup('community.general.filetree', role_path + '/files/user_home/') }}"
+  loop: "{{ claude_dotfile_tree | selectattr('state', 'eq', 'file') | list }}"
   loop_control:
     label: "{{ item.path }}"
-  when: item.state == 'file'
 
 - name: Claude - install the shared SSH-to-fish guard
   ansible.builtin.copy:
