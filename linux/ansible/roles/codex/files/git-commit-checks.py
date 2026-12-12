@@ -1,5 +1,6 @@
-"""Check the index supplied by Git's pre-commit hook."""
+"""Check the pending index and commit message supplied by Git."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,22 @@ SHELL_SHEBANG = re.compile(
     rb"(?:bash|sh|dash|ksh|busybox)(?:[ \t\r\n]|$)"
 )
 SHELL_DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*shellcheck[ \t]+shell=", re.MULTILINE)
+ATTRIBUTION = re.compile(
+    r"^[ \t]*co-authored-by[ \t]*:|generated (?:with|by|using).*(?:claude|codex|chatgpt|openai)"
+    r"|(?:noreply|codex|claude|chatgpt)@(?:anthropic|openai)\.com|🤖",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def check_message():
+    # Git supplies the message file even for -F, --amend and --trailer.
+    message = subprocess.check_output(
+        ["git", "stripspace", "--strip-comments"], input=Path(sys.argv[2]).read_bytes(),
+    )
+    if ATTRIBUTION.search(message.decode("utf-8", errors="replace")):
+        print("Codex commit-msg: remove Co-Authored-By and AI attribution from the message.", file=sys.stderr)
+        return 1
+    return 0
 
 
 def git_paths(*args):
@@ -147,7 +164,7 @@ def check_uv():
     return 0
 
 
-def staged_scripts():
+def staged_files():
     output = subprocess.check_output([
         "git", "diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "--diff-filter=AMT", "-z",
     ])
@@ -156,7 +173,11 @@ def staged_scripts():
         _, mode, _, blob, _ = header.split()
         if mode not in {b"100644", b"100755"}:
             continue
-        filename = Path(os.fsdecode(path))
+        yield Path(os.fsdecode(path)), os.fsdecode(blob)
+
+
+def staged_scripts():
+    for filename, blob in staged_files():
         with subprocess.Popen(["git", "cat-file", "blob", blob], stdout=subprocess.PIPE) as git:
             first_line = git.stdout.readline(256)
             has_shebang = bool(SHELL_SHEBANG.match(first_line))
@@ -171,6 +192,53 @@ def staged_scripts():
                 raise RuntimeError(f"could not read staged {filename}")
         if is_script:
             yield filename, content, has_shebang
+
+
+def is_jsonc(path):
+    # These tools accept comments even in files with a .json extension.
+    return (
+        ".vscode" in path.parts
+        or path.match("tsconfig*.json") or path.match("jsconfig*.json")
+        or path.name == "settings.json" and path.parent.name in {"zed", "LocalState"}
+    )
+
+
+def reject_constant(_):
+    # json.loads otherwise accepts NaN and Infinity.
+    raise ValueError
+
+
+def check_syntax():
+    failed = False
+    fish = shutil.which("fish")
+    warned = False
+    for path, blob in staged_files():
+        if path.suffix not in {".fish", ".toml", ".json"} or "templates" in path.parts:
+            continue
+        if path.suffix == ".json" and is_jsonc(path):
+            continue
+        content = subprocess.check_output(["git", "cat-file", "blob", blob])
+        try:
+            if path.suffix == ".toml":
+                tomllib.loads(content.decode("utf-8"))
+            elif path.suffix == ".json":
+                json.loads(content, parse_constant=reject_constant)
+            elif fish:
+                result = subprocess.run([fish, "-N", "-n"], input=content, capture_output=True)
+                if result.returncode:
+                    # Fish diagnostics include source lines, which can contain secrets.
+                    print(f"{path}: invalid fish syntax (fish -N -n)", file=sys.stderr)
+                    failed = True
+            elif not warned:
+                print("Codex pre-commit warning: fish is unavailable on PATH. Skipping fish files.", file=sys.stderr)
+                warned = True
+        except (ValueError, RecursionError) as error:
+            # Do not echo parser messages containing fragments of a config file.
+            line = getattr(error, "lineno", None)
+            location = f":{line}:{error.colno}" if line else ""
+            print(f"{path}{location}: invalid {path.suffix[1:].upper()} syntax", file=sys.stderr)
+            failed = True
+    return int(failed)
 
 
 def check_shellcheck():
@@ -198,10 +266,14 @@ def check_shellcheck():
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    check = {"gitleaks": check_gitleaks, "uv": check_uv, "shellcheck": check_shellcheck}[name]
+    check = {
+        "gitleaks": check_gitleaks, "uv": check_uv, "shellcheck": check_shellcheck,
+        "syntax": check_syntax, "message": check_message,
+    }[name]
     try:
         sys.exit(check())
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         warning = " warning" if name == "uv" else ""
-        print(f"Codex pre-commit{warning}: {name} check could not run ({error}).", file=sys.stderr)
+        event = "commit-msg" if name == "message" else "pre-commit"
+        print(f"Codex {event}{warning}: {name} check could not run ({error}).", file=sys.stderr)
         sys.exit(0 if name == "uv" else 1)
