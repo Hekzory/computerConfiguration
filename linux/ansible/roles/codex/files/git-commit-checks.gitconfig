@@ -10,3 +10,11 @@
 [hook "codex-shellcheck"]
     event = pre-commit
     command = "if test \"${CODEX_COMMIT_CHECKS:-}\" = 1; then exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py shellcheck; fi"
+
+[hook "codex-syntax"]
+    event = pre-commit
+    command = "if test \"${CODEX_COMMIT_CHECKS:-}\" = 1; then exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py syntax; fi"
+
+[hook "codex-message"]
+    event = commit-msg
+    command = "test \"${CODEX_COMMIT_CHECKS:-}\" != 1 || exec /usr/bin/python3 /etc/codex/hooks/git-commit-checks.py message"
