@@ -117,16 +117,7 @@
     - configure-telemetry.py
     - configure-user.py
 
-- name: Codex - install the commit attribution guard
-  ansible.builtin.copy:
-    src: git-guard.sh
-    dest: /etc/codex/hooks/git-guard.sh
-    owner: root
-    group: root
-    mode: '0644'
-    validate: /usr/bin/bash -n %s
-
-- name: Codex - install Git pre-commit checks
+- name: Codex - install Git commit checks
   ansible.builtin.copy:
     src: "{{ item }}"
     dest: "/etc/codex/hooks/{{ item }}"
@@ -137,7 +128,7 @@
     - git-commit-checks.py
     - git-commit-checks.gitconfig
 
-- name: Codex - register Git pre-commit checks alongside repository hooks
+- name: Codex - register Git commit checks alongside repository hooks
   community.general.git_config:
     scope: system
     name: include.path

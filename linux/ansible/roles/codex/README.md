@@ -116,18 +116,19 @@ prompts. Fish also skips its theme download and interactive aliases, and removes
 the destructive Git wrappers that wait for confirmation. Human terminals retain
 their usual startup and confirmations.
 
-The commit guard applies the existing no-attribution policy to Codex as well:
-Co-Authored-By, generated-with/by/using Claude/Codex/OpenAI/ChatGPT, AI noreply
-addresses and the robot emoji are rejected in explicit `git commit` command text.
-The denial asks the agent to retry without attribution. Ordinary messages about
-Codex or the OpenAI API are allowed. As with the existing Claude guard, this is a
-workflow check, not a security boundary: file-sourced messages, Git aliases and
-arbitrary scripts aren't inspected. It doesn't modify Git's global hook settings.
-
-For Git 2.54+, the role also installs named `pre-commit` hooks through a system
+For Git 2.54+, the role installs named `commit-msg` and `pre-commit` hooks through a system
 Git config include. The hooks run when Codex sets `CODEX_COMMIT_CHECKS=1` in its
-tool environment and coexist with repository hooks. Git supplies the pending
-index, including for `git commit -a` and commits with explicit paths.
+tool environment and coexist with repository hooks. Older Git versions and
+`git commit --no-verify` skip these checks.
+
+`commit-msg` reads Git's prepared message file, including messages from `-F`,
+`--amend` and `--trailer`. It ignores Git comment lines and rejects
+`Co-Authored-By:` lines, generated-with/by/using Claude/Codex/OpenAI/ChatGPT,
+AI noreply addresses and the robot emoji. Subjects such as “Fix Co-Authored-By
+parsing” are allowed. This replaces the per-command Bash attribution guard.
+
+`pre-commit` checks the pending index supplied by Git, including for
+`git commit -a` and commits with explicit paths.
 
 - Gitleaks scans staged changes with full redaction. Leaks, whitespace errors
   and conflict markers reported by `git diff --cached --check` block the commit.
@@ -141,6 +142,12 @@ index, including for `git commit -a` and commits with explicit paths.
 - ShellCheck reads staged shell scripts by extension or shebang, including
   extensionless Bash scripts. Diagnostics block the commit. A missing
   ShellCheck produces a warning and skips the check.
+- Added or modified regular `.fish`, `.toml` and `.json` files must parse with
+  `fish -N -n`, Python's `tomllib.loads` and `json.loads` respectively. JSON
+  rejects non-finite constants. Missing fish warns once and skips only fish.
+  The checks skip `templates/` directories, other suffixes such as `.j2` and
+  `.jsonc`, and known JSONC paths (`.vscode/`, `tsconfig*.json`, `jsconfig*.json`,
+  `zed/settings.json` and `LocalState/settings.json`). Diagnostics omit file contents.
 
 The SSH-to-fish guard is copied unchanged from
 `files/ssh-fish-guard.py`. Its deployed copy is independent of
@@ -398,13 +405,15 @@ From `linux/ansible/`:
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_codex.py' -v
+python3 -m unittest discover -s tests -p 'test_codex_commit.py' -v
 python3 -m unittest discover -s tests -p 'test_agent_shells.py' -v
 python3 -m unittest discover -s tests -p 'test_codex_telemetry.py' -v
 ```
 
 The existing Python CI job picks these up automatically. Tests run the real scripts
 over the documented JSON hook protocol, without Codex, credentials or network.
-They need Python 3.11+, tomlkit, bash and jq. The role installs Arch's
+Commit checks also run directly on older Git versions. Named-hook integration
+tests require Git 2.54+. The tests need Python 3.11+, tomlkit and bash. The role installs Arch's
 `python-tomlkit`; CI installs `tomlkit>=0.13,<1` for the Python tests.
 
 Shell startup tests use fish and PowerShell when installed (including `pwsh.exe`

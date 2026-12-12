@@ -55,11 +55,6 @@ matcher = "^Bash$"
 
 [[hooks.PreToolUse.hooks]]
 type = "command"
-command = "/usr/bin/bash /etc/codex/hooks/git-guard.sh"
-timeout = 10
-
-[[hooks.PreToolUse.hooks]]
-type = "command"
 command = "/usr/bin/python3 /etc/codex/hooks/ssh-fish-guard.py"
 timeout = 10
 
