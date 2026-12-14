@@ -69,16 +69,16 @@ the escalation to the reviewer. Other eligible escalations in that session
 also use Auto-review.
 
 The role deploys root-owned `/etc/codex/requirements.toml` for direct shell
-commands. Publishing Git refs, changing PRs and releases, deleting CI runs,
-running or changing workflows, and some destructive local Git operations require
-a fresh human decision even during Auto-review. GitHub API writes use the same
-checkpoint when invoked as `gh api --method METHOD endpoint`. `gh run rerun`
-and `gh run cancel` prompt the session reviewer. `gh repo delete` is blocked.
+commands. Publishing Git refs, changing PRs and releases, deleting, rerunning
+or canceling CI runs, running or changing workflows, and some destructive local
+Git operations prompt the session reviewer. GitHub API writes use the same
+policy when invoked as `gh api --method METHOD endpoint`. `gh repo delete` is blocked.
 
-App-server clients need `requiredHumanApproval` to receive these checkpoints.
-Linux ChatGPT Desktop `26.1201.41126` advertises this capability. A matching
-command is rejected when the client lacks it.
-See [managed human command checkpoints](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/README.md#managed-human-command-checkpoints).
+These rules use `prompt` so mobile Remote Control can handle approvals. The
+default reviewer is the user. With Auto-review enabled, the reviewer can approve
+these commands without a fresh human decision. With [`prompt-user`](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/app-server/README.md#managed-human-command-checkpoints),
+only clients advertising `requiredHumanApproval` can receive and answer the
+request, so a prompt can stay pending on the host without appearing on mobile.
 
 Run these commands directly with the working directory supplied by the shell
 tool. Prefix rules check the command and argument order. Commands embedded in
