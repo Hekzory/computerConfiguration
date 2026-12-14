@@ -1,0 +1,14 @@
+[Unit]
+Description=Move compiler jobs from desktop applications to background.slice
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I %h/.local/libexec/build-priority.py
+Slice=background.slice
+Nice=10
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
