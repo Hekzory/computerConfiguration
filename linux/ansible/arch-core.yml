@@ -687,6 +687,35 @@
       ansible.builtin.file:
         path: /etc/systemd/system.conf.d/10-watchdog.conf
         state: absent
+    # MemTotal excludes reserved pages. A 32 GiB laptop can report 31755 MiB.
+    # Only override an existing generator-managed swap. Recreating live zram
+    # would bring every swapped page back into RAM during provisioning.
+    - name: Prefer LZ4 on desktops with at least 32 GiB of installed memory
+      when:
+        - not (is_wsl | bool)
+        - not (is_headless | bool)
+        - ansible_facts['memtotal_mb'] | int >= 31 * 1024
+      block:
+        - name: Check for a generated zram0 swap unit
+          ansible.builtin.stat:
+            path: /run/systemd/generator/dev-zram0.swap
+          register: zram_swap
+        - name: Install the zram algorithm override for the next boot
+          become: true
+          when: zram_swap.stat.exists
+          block:
+            - name: Create the zram generator drop-in directory
+              ansible.builtin.file:
+                path: /etc/systemd/zram-generator.conf.d
+                state: directory
+                mode: '0755'
+            - name: Use LZ4 without changing the swap size or priority
+              ansible.builtin.copy:
+                dest: /etc/systemd/zram-generator.conf.d/90-lz4.conf
+                content: |
+                  [zram0]
+                  compression-algorithm = lz4
+                mode: '0644'
     - name: Optimize makepkg - parallel builds and compression
       become: true
       ansible.builtin.lineinfile:
@@ -707,6 +736,20 @@
         - { regexp: '^#?PKGEXT=', line: 'PKGEXT=".pkg.tar.zst"' }
       loop_control:
         label: "{{ item.line }}"
+    # makepkg sources these overrides before the user's own makepkg.conf.
+    - name: Reserve CPU capacity for interactive use during laptop package builds
+      become: true
+      when: not (is_wsl | bool) and (is_laptop | bool)
+      ansible.builtin.copy:
+        src: etc/makepkg.conf.d/90-laptop-jobs.conf
+        dest: /etc/makepkg.conf.d/90-laptop-jobs.conf
+        mode: '0644'
+    - name: Remove laptop build defaults on other machines
+      become: true
+      when: (is_wsl | bool) or not (is_laptop | bool)
+      ansible.builtin.file:
+        path: /etc/makepkg.conf.d/90-laptop-jobs.conf
+        state: absent
     - name: Set ccache maximum size
       ansible.builtin.command: ccache --max-size=10G
       changed_when: false
@@ -883,6 +926,38 @@
       loop: "{{ dotfile_tree | selectattr('state', 'eq', 'file') | list }}"
       loop_control:
         label: "{{ item.path }}"
+    - name: Give desktop builds a lower CPU weight
+      when: not (is_wsl | bool) and not (is_headless | bool)
+      block:
+        - name: Install Python bindings for the user systemd bus
+          become: true
+          community.general.pacman:
+            name: python-gobject
+            state: present
+        - name: Create the user unit and helper directories
+          ansible.builtin.file:
+            path: "{{ user_home }}/{{ item }}"
+            state: directory
+            mode: '0755'
+          loop:
+            - .config/systemd/user
+            - .local/libexec
+        - name: Install the user build priority service
+          ansible.builtin.copy:
+            src: "files/{{ item | basename }}"
+            dest: "{{ user_home }}/{{ item }}"
+            mode: '0644'
+          loop:
+            - .local/libexec/build-priority.py
+            - .config/systemd/user/build-priority.service
+          register: build_priority_files
+        - name: Enable build prioritization and apply changed files
+          ansible.builtin.systemd_service:
+            scope: user
+            name: build-priority.service
+            enabled: true
+            daemon_reload: "{{ build_priority_files is changed }}"
+            state: "{{ 'restarted' if build_priority_files is changed else 'started' }}"
     # btop owns the config format and fills in its defaults on first launch.
     - name: Configure btop
       vars:
