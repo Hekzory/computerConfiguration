@@ -318,7 +318,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,598 @@
+@@ -0,0 +1,648 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -368,6 +368,7 @@
 +    StripExactLines { lines: Vec<String> },
 +    DirectoryPrefix { argument: usize },
 +    GroupPrefixes { pattern: String },
++    RgMatches,
 +    GitGrep,
 +    UnpadLineNumbers,
 +    GroupPaths,
@@ -381,6 +382,7 @@
 +    StripExactLines(Vec<Vec<u8>>),
 +    DirectoryPrefix(usize),
 +    GroupPrefixes(Regex),
++    RgMatches,
 +    GitGrep,
 +    UnpadLineNumbers,
 +    GroupPaths,
@@ -433,6 +435,7 @@
 +                Operation::GroupPrefixes(pattern)
 +            }
 +            OperationDef::GroupPaths => Operation::GroupPaths,
++            OperationDef::RgMatches => Operation::RgMatches,
 +            OperationDef::GitGrep => Operation::GitGrep,
 +            OperationDef::UnpadLineNumbers => Operation::UnpadLineNumbers,
 +            OperationDef::BestPaths { argument: Some(0) } => {
@@ -552,6 +555,7 @@
 +            })?
 +            .into_bytes(),
 +            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::RgMatches => rg_matches(view_text(raw)?)?.into_bytes(),
 +            Operation::GitGrep => git_grep(view_text(raw)?, argv)?.into_bytes(),
 +            Operation::UnpadLineNumbers => unpad_line_numbers(view_text(raw)?)?.into_bytes(),
 +            Operation::BestPaths { .. } => best_paths(view_text(raw)?)?.into_bytes(),
@@ -668,13 +672,18 @@
 +// Compare complete layouts, including headings, before applying the
 +// absolute and relative thresholds against the original.
 +fn best_paths(text: &str) -> Option<String> {
-+    let mut grouped = git_paths(text)?;
-+    if let Some(compact) = compact_paths(text)
-+        && compact.len() < grouped.len()
-+    {
-+        grouped = compact;
++    let grouped = shorter(git_paths(text)?, compact_paths(text));
++    Some(shorter(grouped, common_directory(text, text.lines())))
++}
++
++fn shorter(current: String, candidate: Option<String>) -> String {
++    match candidate {
++        Some(next) if next.len() < current.len() => next,
++        _ => current,
 +    }
-+    let mut lines = text.lines();
++}
++
++fn common_directory<'a>(text: &str, mut lines: impl Iterator<Item = &'a str>) -> Option<String> {
 +    let first = lines.next()?;
 +    let mut shared = first.len();
 +    for line in lines {
@@ -685,18 +694,55 @@
 +            .take_while(|(a, b)| a == b)
 +            .count();
 +        if shared == 0 {
-+            return Some(grouped);
++            return None;
 +        }
 +    }
 +    // A byte prefix may end in the middle of a Unicode character. Slice
 +    // the string only at a slash, which is always a character boundary.
-+    if let Some(end) = first.as_bytes()[..shared].iter().rposition(|b| *b == b'/')
-+        && let Some(common) = path_view(text, &first[..end])
-+        && common.len() < grouped.len()
-+    {
-+        return Some(common);
++    let end = first.as_bytes()[..shared]
++        .iter()
++        .rposition(|b| *b == b'/')?;
++    path_view(text, &first[..end])
++}
++
++fn rg_matches(text: &str) -> Option<String> {
++    let mut records = Vec::new();
++    let mut ambiguous = false;
++    for line in text.split_inclusive('\n') {
++        let (path, suffix) = line.split_once(':')?;
++        let (number, _) = suffix.split_once(':')?;
++        if path.is_empty()
++            || path.contains('\t')
++            || number.is_empty()
++            || !number.bytes().all(|b| b.is_ascii_digit())
++        {
++            return None;
++        }
++        // A numeric filename would look like a bare line number.
++        ambiguous |=
++            path.bytes().all(|b| b.is_ascii_digit()) || path.starts_with(char::is_whitespace);
++        records.push((&line[..=path.len()], suffix));
 +    }
-+    Some(grouped)
++    let grouped = format_groups(&records)?;
++    if ambiguous {
++        return Some(grouped);
++    }
++
++    let mut headings = String::from("File headings apply to the following numbered matches.\n");
++    for group in records.chunk_by(|lhs, rhs| lhs.0 == rhs.0) {
++        headings.push_str(group[0].0);
++        if group.len() > 1 {
++            headings.push('\n');
++        }
++        for (_, suffix) in group {
++            headings.push_str(suffix);
++        }
++    }
++    let best = shorter(grouped, Some(headings));
++    Some(shorter(
++        best,
++        common_directory(text, records.iter().map(|r| r.0)),
++    ))
 +}
 +
 +fn group_prefixes(text: &str, prefix_of: impl Fn(&str) -> Option<&str>) -> Option<String> {
@@ -707,6 +753,10 @@
 +            Some((prefix, &line[prefix.len()..]))
 +        })
 +        .collect::<Option<Vec<_>>>()?;
++    format_groups(&records)
++}
++
++fn format_groups(records: &[(&str, &str)]) -> Option<String> {
 +    let mut output = String::from("Shared prefixes, then original line suffixes:\n");
 +    for group in records.chunk_by(|lhs, rhs| lhs.0 == rhs.0) {
 +        let prefix = serde_json::to_string(group[0].0).ok()?;
@@ -1102,7 +1152,7 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,473 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
@@ -1530,4 +1580,49 @@
 +        assert!(compact_paths(&listing).is_none());
 +        assert_eq!(best_paths(&listing), git_paths(&listing));
 +    }
++}
++
++#[test]
++fn rg_headings_use_full_singletons_and_keep_match_text_verbatim() {
++    let first = "src/длинное имя.rs:11:\tfoo:44:bar\n".repeat(10);
++    let single = "docs/only.md:5:\n";
++    let raw = format!("{first}{single}{first}");
++    let out = run(OperationDef::RgMatches, raw.as_bytes()).unwrap();
++    let rows = "11:\tfoo:44:bar\n".repeat(10);
++    assert_eq!(
++        String::from_utf8(out).unwrap(),
++        format!(
++            "File headings apply to the following numbered matches.\nsrc/длинное имя.rs:\n{rows}{single}src/длинное имя.rs:\n{rows}"
++        )
++    );
++    for bad in [
++        "warning\n",
++        "a:b:3:x\n",
++        "file::empty\n",
++        "\tfile:4:x\n",
++        "a:5:x",
++    ] {
++        assert!(run(OperationDef::RgMatches, format!("{raw}{bad}").as_bytes()).is_none());
++    }
++    for ambiguous in ["12:5:match\n", " leading:1:x\n"] {
++        let input = format!("{raw}{ambiguous}");
++        assert_eq!(
++            restore_groups(run(OperationDef::RgMatches, input.as_bytes()).unwrap()),
++            input.as_bytes()
++        );
++    }
++}
++
++#[test]
++fn rg_shared_directory_uses_only_the_path() {
++    let raw = (0..20)
++        .map(|i| format!("long/shared/path/file{i}:5:a/b/c\n"))
++        .collect::<String>();
++    assert_eq!(rg_matches(&raw), path_view(&raw, "long/shared/path"));
++    let repeated = "one.rs:42:some/folder/\n".repeat(20);
++    assert!(
++        !rg_matches(&repeated)
++            .unwrap()
++            .starts_with("Prefix on every")
++    );
 +}
