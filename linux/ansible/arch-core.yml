@@ -687,35 +687,61 @@
       ansible.builtin.file:
         path: /etc/systemd/system.conf.d/10-watchdog.conf
         state: absent
+    - name: Check for a generated zram0 swap unit
+      ansible.builtin.stat:
+        path: /run/systemd/generator/dev-zram0.swap
+      register: zram_swap
     # MemTotal excludes reserved pages. A 32 GiB laptop can report 31755 MiB.
-    # Only override an existing generator-managed swap. Recreating live zram
-    # would bring every swapped page back into RAM during provisioning.
+    # Leave live zram alone so provisioning never has to swap everything back in.
     - name: Prefer LZ4 on desktops with at least 32 GiB of installed memory
+      become: true
       when:
         - not (is_wsl | bool)
         - not (is_headless | bool)
+        - zram_swap.stat.exists
         - ansible_facts['memtotal_mb'] | int >= 31 * 1024
       block:
-        - name: Check for a generated zram0 swap unit
-          ansible.builtin.stat:
-            path: /run/systemd/generator/dev-zram0.swap
-          register: zram_swap
-        - name: Install the zram algorithm override for the next boot
-          become: true
-          when: zram_swap.stat.exists
-          block:
-            - name: Create the zram generator drop-in directory
-              ansible.builtin.file:
-                path: /etc/systemd/zram-generator.conf.d
-                state: directory
-                mode: '0755'
-            - name: Use LZ4 without changing the swap size or priority
-              ansible.builtin.copy:
-                dest: /etc/systemd/zram-generator.conf.d/90-lz4.conf
-                content: |
-                  [zram0]
-                  compression-algorithm = lz4
-                mode: '0644'
+        - name: Create the zram generator drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/zram-generator.conf.d
+            state: directory
+            mode: '0755'
+        - name: Use LZ4 without changing the swap size or priority
+          ansible.builtin.copy:
+            dest: /etc/systemd/zram-generator.conf.d/90-lz4.conf
+            content: |
+              [zram0]
+              compression-algorithm = lz4
+            mode: '0644'
+    - name: Check for transparent huge page support
+      ansible.builtin.stat:
+        path: /sys/kernel/mm/transparent_hugepage/enabled
+        get_checksum: false
+        get_mime: false
+      register: thp_enabled
+    # Under parallel builds, automatic THP allocation can trigger reclaim even
+    # with free RAM. Keep explicit requests available and leave shmem and defrag alone.
+    - name: Configure transparent huge pages on graphical laptops with zram
+      become: true
+      vars:
+        thp_config: /etc/tmpfiles.d/90-laptop-thp.conf
+        use_thp_madvise: >-
+          {{ (laptop_thp_madvise | default(true) | bool)
+             and (is_laptop | bool) and not (is_headless | bool) and not (is_wsl | bool)
+             and zram_swap.stat.exists and thp_enabled.stat.exists }}
+      block:
+        - name: Use transparent huge pages on request starting at the next boot
+          when: use_thp_madvise
+          ansible.builtin.copy:
+            dest: "{{ thp_config }}"
+            content: |
+              w! /sys/kernel/mm/transparent_hugepage/enabled - - - - madvise
+            mode: '0644'
+        - name: Remove the laptop THP override when disabled or inapplicable
+          when: not use_thp_madvise
+          ansible.builtin.file:
+            path: "{{ thp_config }}"
+            state: absent
     - name: Optimize makepkg - parallel builds and compression
       become: true
       ansible.builtin.lineinfile:
