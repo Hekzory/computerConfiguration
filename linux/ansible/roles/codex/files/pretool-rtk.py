@@ -7,6 +7,8 @@ import sys
 
 ALLOWLIST = os.path.join(os.path.dirname(__file__), "rtk-allowlist.json")
 SEARCH = "rg -n <search-options>"
+GIT_GREP = "git grep <numbered-search>"
+HEAD_KEYS = {SEARCH, GIT_GREP, "rg --files <directory>", "rg --files <file-options>"}
 HEAD = re.compile(r"head(?: (?:-n ?|-|--lines[= ])([1-9][0-9]{0,18}))?")
 # A tilde inside HEAD~1 is literal. Keep shell expansions out of unquoted
 # arguments, and accept regular expressions and globs inside single quotes.
@@ -54,20 +56,66 @@ OPTION_FORMS = {
 }
 
 
+def literal(value):
+    return bool(value) and not value.startswith("-") and value.isprintable()
+
+
 def matches_rg_search(argv, cwd):
-    if argv[:2] != ["rg", "-n"]:
+    if len(argv) < 3 or argv[0] != "rg" or argv[1] not in {"-n", "-ni", "-in", "-i"}:
         return False
     positional = []
-    args = iter(argv[2:])
+    numbered = False
+    args = iter(argv[1:])
     for arg in args:
+        if arg in {"-n", "-ni", "-in", "-i", "--hidden"}:
+            numbered |= arg in {"-n", "-ni", "-in"}
+            continue
         option, equals, value = arg.partition("=")
+        if option in {"-m", "-M", "--max-count", "--max-columns"}:
+            count = value if equals else next(args, "")
+            if not PLACEHOLDERS["<number>"].fullmatch(count):
+                return False
+            continue
+        if re.fullmatch(r"-[mM][1-9][0-9]*", arg):
+            continue
         if option in {"-g", "--glob", "--iglob"}:
             arg = value if equals else next(args, "")
+        elif arg.startswith("-g"):
+            arg = arg[2:]
         else:
             positional.append(arg)
-        if not arg or arg.startswith("-") or not arg.isprintable():
+        if not literal(arg):
             return False
-    return bool(positional) and (len(positional) != 2 or os.path.isdir(os.path.join(cwd, positional[1])))
+    return numbered and bool(positional) and (
+        len(positional) != 2 or os.path.isdir(os.path.join(cwd, positional[1]))
+    )
+
+
+def matches_git_grep(argv):
+    if argv[:2] != ["git", "grep"]:
+        return False
+    numbered = explicit = False
+    args = iter(argv[2:])
+    for arg in args:
+        if arg == "-e":
+            if not literal(next(args, "")):
+                return False
+            explicit = True
+        elif re.fullmatch(r"-[niEF]+", arg):
+            numbered |= "n" in arg
+        else:
+            if not explicit:
+                if not literal(arg):
+                    return False
+                arg = next(args, None)
+            break
+    else:
+        return numbered and explicit
+    if arg is not None and arg != "--":
+        if not PLACEHOLDERS["<revision>"].fullmatch(arg):
+            return False
+        arg = next(args, None)
+    return numbered and (arg is None or (arg == "--" and all(literal(path) for path in args)))
 
 
 def matches_option_form(argv, key):
@@ -96,6 +144,11 @@ def matches_option_form(argv, key):
 def matches_allowlist_key(argv, key, cwd):
     if key == SEARCH:
         return matches_rg_search(argv, cwd)
+    if key == GIT_GREP:
+        return matches_git_grep(argv)
+    if key == "nl -ba <file>":
+        return (len(argv) == 3 and argv[:2] == ["nl", "-ba"] and literal(argv[2])
+                and os.path.isfile(os.path.join(cwd, argv[2])))
     if argv[:2] in (["gh", "api"], ["glab", "api"]) and len(argv) > 2 and argv[2].lower() == "graphql":
         return False
     if key in OPTION_FORMS:
@@ -177,7 +230,7 @@ def main():
         left, _, right = command.rpartition("|")
         command = left.rstrip(" ")
         head = HEAD.fullmatch(right.lstrip(" "))
-        if not head or not command.startswith("rg -n ") or not SIMPLE_COMMAND.fullmatch(command):
+        if not head or not command.startswith(("rg ", "git grep ")) or not SIMPLE_COMMAND.fullmatch(command):
             return
         lines = head[1] or "10"
 
@@ -218,7 +271,7 @@ def main():
             candidates = {
                 entry for entry in approved
                 if isinstance(entry, str) and entry.partition(" ")[0] == program
-                and (not lines or entry == SEARCH)
+                and (not lines or entry in HEAD_KEYS)
                 and matches_allowlist_key(argv, entry, cwd)
             }
             if not candidates:
