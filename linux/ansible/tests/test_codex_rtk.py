@@ -73,6 +73,7 @@ class Gate(unittest.TestCase):
             f"keys = {keys!r}\n"
             "open(__file__ + '.called', 'a').close()\n"
             "if sys.argv[1:4] == ['hook', 'view-key', '--head']: sys.argv.pop(3)\n"
+            "if sys.argv[1:4] == ['hook', 'view-key', '--sed']: del sys.argv[3:5]\n"
             "if sys.argv[1:4] == ['hook', 'view-key', '--']:\n"
             "    if os.environ.get('FIXTURE_LEGACY_RTK') == '1': sys.exit(2)\n"
             "    args = sys.argv[4:]\n"
@@ -173,7 +174,7 @@ class Gate(unittest.TestCase):
         self.assertTrue(called.exists())
 
     @patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "rg -n <search-options>"})
-    def test_static_head_is_the_only_supported_pipeline(self):
+    def test_search_only_supports_static_head(self):
         for suffix, lines in ((" | head", 10), ("|head -15", 15), (" | head -n 19", 19),
                               (" | head --lines=21", 21), (" | head -n7", 7)):
             command = "rg -n 'a|b' -g '*.py' src" + suffix
@@ -209,8 +210,31 @@ class Gate(unittest.TestCase):
         with patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "nl -ba <file>"}):
             self.assertIn("view", self.invoke("nl -ba file"))
             for command in ("nl -ba src", "nl -ba -", "nl -ba missing", "nl -ba file file",
-                            "nl -ba file | head", "nl -ba file | sed -n '1,5p'", "nl -ba --help"):
+                            "nl -ba --help", "nl -ba src | head", "nl -ba missing | sed -n '1,2p'"):
                 self.assertIsNone(self.invoke(command), command)
+
+    def test_numbered_file_only_accepts_static_line_selectors(self):
+        for suffix, option in (
+            (" | head", "--head 10"), ("|head -n 25", "--head 25"),
+            (" | sed -n '12,30p'", "--sed 12,30p"), ("|sed -n '3,3p'", "--sed 3,3p"),
+        ):
+            original = "nl -ba file" + suffix
+            self.assertIn(option, self.invoke(original, raw=True))
+            self.assertIsNone(self.invoke(original, legacy=True))
+            self.assertIsNone(self.invoke(original, tty=True))
+        for suffix in (
+            "head -n 0", "head -c 10", "sed -n '0,5p'", "sed -n '8,2p'", "sed -n '1,02p'",
+            "sed -n '1,3p;4,6p'", "sed -n '1,2w out'", "sed -n '1,2p' file", "sed -n '1,$p'",
+            "sed -n '1,2e id'", "sed -n '1,2p' | head", "sed -n '1,2p' > out", "sed -n 1,2p",
+            "sed -n '1,2p' && true", "sed -n '1,2p'\n", 'sed -n "$range"', "tail -5",
+        ):
+            self.assertIsNone(self.invoke("nl -ba file | " + suffix), suffix)
+        self.assertIsNone(self.invoke("rg -n foo src | sed -n '1,5p'"))
+        with patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "rg -n <search-options>"}):
+            self.assertIsNone(self.invoke("nl -ba file | sed -n '1,2p'"))
+        self.policy.write_text('["rg --files <directory>"]')
+        self.assertIsNone(self.invoke("nl -ba file | head"))
+        self.assertIsNone(self.invoke("nl -ba file | sed -n '1,2p'"))
 
     def test_edited_policy_remains_an_allowlist(self):
         self.policy.write_text('["git status"]')
