@@ -30,5 +30,7 @@
   "find <directory> -name <glob> -type f",
   "find <directory> -type f -name <glob>",
   "go test <test-options>",
-  "journalctl <tail-options>"
+  "journalctl <tail-options>",
+  "git grep <numbered-search>",
+  "nl -ba <file>"
 ]
