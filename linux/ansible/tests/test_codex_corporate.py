@@ -45,7 +45,8 @@ class Corporate(unittest.TestCase):
                           'confluence_get_inline_comments', 'confluence_get_page',
                           'confluence_get_page_source', 'confluence_get_page_versions',
                           'confluence_list_spaces', 'confluence_search_pages'},
-            'vkworkspace-assistant': {'messenger-get-chat-info', 'messenger-list-chats',
+            'vkworkspace-assistant': {'messenger-get-chat-info', 'messenger-get-file',
+                'messenger-list-chats',
                 'messenger-list-messages', 'messenger-resolve-message-url', 'messenger-search',
                 'messenger-search-entities', 'messenger-search-messages', 'messenger-search-summaries',
                 'messenger-send-message',
@@ -84,7 +85,8 @@ class Corporate(unittest.TestCase):
             if name == 'vkworkspace-assistant':
                 for tool in ('messenger-get-chat-info', 'messenger-search-entities', 'messenger-search-messages'):
                     expected_policy[tool] = {'approval_mode': 'approve'}
-                expected_policy['messenger-send-message'] = {'approval_mode': 'prompt'}
+                for tool in ('messenger-get-file', 'messenger-send-message'):
+                    expected_policy[tool] = {'approval_mode': 'prompt'}
             self.assertEqual(server['tools'], expected_policy)
             self.assertFalse(set(server['disabled_tools']) & expected[name])
 
