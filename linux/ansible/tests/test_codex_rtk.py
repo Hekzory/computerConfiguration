@@ -39,6 +39,8 @@ EXAMPLES = {
     "rg --files <file-options>": "rg --files --hidden -g '!*.lock' src",
     "rg -l <pattern> <directory>": "rg -l 'word|term' src",
     "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
+    "git grep <numbered-search>": "git grep -n -E 'one|two' HEAD -- src",
+    "nl -ba <file>": "nl -ba file",
     "git ls-files -- <directory>...": "git ls-files -- src docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD src docs",
@@ -143,6 +145,8 @@ class Gate(unittest.TestCase):
             "rg -n word", "rg -n word src", "rg -n 'two words' 'a b'",
             r"rg -n -g '*.py' '\bfoo\s+(bar|baz)$' src 'a b' --glob='!test *'",
             r"rg -n 'точное совпадение' -g '*.rs' --iglob 'foo/*' src",
+            "rg -in --hidden -g'*.py' -m 8 word src", "rg -ni word --max-count=4 -M100",
+            "rg -i -n word -m2 --max-columns 150", "rg -n -i word -g'!*.go' | head -20",
         ):
             with self.subTest(command=command):
                 self.assertIn("view", self.invoke(command))
@@ -152,6 +156,9 @@ class Gate(unittest.TestCase):
             "rg -n word -g '--hidden'", "rg -n word -g *.py", "rg -n word --glob=",
             "rg -n '\t' src", "rg -n word | tail", "rg -n word $(pwd)", 'rg -n "$var" src',
             "rg -n foo ~/src", "rg -n foo -g '*.py' && echo extra", "rg -n foo src >out",
+            "rg -i word", "rg -in word file", "rg -n -m 0 word", "rg -n word --max-columns -1",
+            "rg -n word -m3x", "rg -n word --hidden --pre tool", "rg -ni word --context=3",
+            "rg -n word -g'--bad'", "rg -n word -M", "rg -in -g '*.py' --hidden",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.invoke(command))
@@ -178,6 +185,32 @@ class Gate(unittest.TestCase):
             self.assertIsNone(self.invoke("rg -n x src" + suffix), suffix)
         self.policy.write_text('["rg --files <directory>"]')
         self.assertIsNone(self.invoke("rg -n x src | head"))
+
+    @patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "git grep <numbered-search>"})
+    def test_numbered_git_grep(self):
+        for command in (
+            "git grep -nE 'a|b' HEAD~1 -- src | head -10",
+            "git grep -in -e one -e 'two words' -- '*.py'", "git grep -n -F literal",
+        ):
+            self.assertIn("view", self.invoke(command), command)
+        for command in (
+            "git grep -i word", "git grep -n -e", "git grep -n word HEAD main -- src",
+            "git grep -n --textconv word", "git grep -n word --open-files-in-pager",
+            "git grep -n -C 1 word", "git grep -n word | tail", "git grep -n word -- -x",
+            "git grep -n word -- 'dir' | head -10 | cat", "git grep '-n word' HEAD",
+        ):
+            self.assertIsNone(self.invoke(command), command)
+
+    def test_listing_head_and_numbered_file_are_separate_permissions(self):
+        for command in ("rg --files src | head", "rg --files --hidden -g '!*.lock' src | head -5"):
+            self.assertIn("--head", self.invoke(command), command)
+        self.policy.write_text('["nl -ba <file>"]')
+        self.assertIsNone(self.invoke("rg --files src | head"))
+        with patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "nl -ba <file>"}):
+            self.assertIn("view", self.invoke("nl -ba file"))
+            for command in ("nl -ba src", "nl -ba -", "nl -ba missing", "nl -ba file file",
+                            "nl -ba file | head", "nl -ba file | sed -n '1,5p'", "nl -ba --help"):
+                self.assertIsNone(self.invoke(command), command)
 
     def test_edited_policy_remains_an_allowlist(self):
         self.policy.write_text('["git status"]')
@@ -217,7 +250,7 @@ class Gate(unittest.TestCase):
         for command in ("git push", "git status --porcelain", "git ls-tree -r --name-only main",
                         "gh pr checks 0", "gh pr checks 123 --json name",
                         "rg --files file", "rg --files absent",
-                        "rg --files src | head", "gh pr checks 123 && true",
+                        "rg --files src | rg foo", "gh pr checks 123 && true",
                         'rg --files -g "$pattern"', "rg --files -g *.txt",
                         "rg -n 'two words' --json src", "grep -Rn word --", "find src -exec echo {}",
                         "gh api graphql", "gh api /graphql", "gh api repos/example -X POST",

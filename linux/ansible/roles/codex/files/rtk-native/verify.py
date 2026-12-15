@@ -46,6 +46,8 @@ EXAMPLES = {
     "rg --files <file-options>": "rg --files --hidden -g '!*.lock' project/components/generated",
     "rg -l <pattern> <directory>": "rg -l 'word|term' project/components/generated",
     "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
+    "git grep <numbered-search>": "git grep -nE 'word|term' HEAD -- project",
+    "nl -ba <file>": "nl -ba 'source file'",
     "git ls-files -- <directory>...": "git ls-files -- project/components/generated docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD project/components/generated docs",
@@ -69,6 +71,8 @@ PRETTY = json.dumps([{"note": "exact  spaces", "number": 9007199254740993123}] *
 GO_RESULTS = b"".join(f"ok\texample.com/large-tree/components/subsystem/pkg{n:02}\t0.002s\n".encode()
                       for n in range(10))
 JOURNAL = b"Dec 07 12:34:56 lab service[111]: result accepted\n" * 10
+GREP = (b"HEAD:" + ROOT_PATH + b"source file:12: a:34:match\n") * 16
+NUMBERED = b"".join(f"{n:6}\t".encode() + (b"\t  code  \n" if n % 2 else b"\n") for n in range(1, 41))
 
 # It executes exactly once and only replays bytes from the fixture directory.
 TOOL = """#!/usr/bin/env python3
@@ -93,6 +97,10 @@ sys.exit(int(os.environ["RTK_TEST_STATUS"]))
 
 def payload(argv):
     program, *args = argv
+    if program == "nl":
+        return NUMBERED
+    if argv[:2] == ["git", "grep"]:
+        return GREP
     if program == "git":
         return GIT_STATUS if args == ["status"] else GIT_PATHS
     if args[0] == "api":
@@ -145,6 +153,7 @@ def main():
         root = Path(temporary)
         directory = root / ROOT_PATH.decode()
         directory.mkdir(parents=True)
+        (root / "source file").touch()
         tools = root / "tools"
         tools.mkdir()
         gate = root / ".codex/hooks/gate/rtk"
@@ -214,6 +223,13 @@ def main():
             ["rg", "-n", "-g", "*.py"], ["rg", "-n", "word", "--json"],
             ["rg", "-n", "word", "--pre", "tool"], ["rg", "-n", "word", "-g"],
             ["rg", "-n", "word", "calls"], ["rg", "-n", "word", "--glob=--pre"],
+            ["rg", "-i", "word"], ["rg", "-ni", "word", "-m", "-1"],
+            ["rg", "-n", "-M0", "word"], ["rg", "-in", "word", "--max-count=1x"],
+            ["rg", "-n", "-i", "word", "--pre", "tool"], ["rg", "-ni", "word", "--json"],
+            ["git", "grep", "-n", "-e"], ["git", "grep", "-n", "word", "HEAD", "main"],
+            ["git", "grep", "-n", "--textconv", "word"], ["git", "grep", "-i", "word"],
+            ["git", "grep", "-n", "word", "--open-files-in-pager"], ["git", "grep", "-n word"],
+            ["nl", "-ba", "project"], ["nl", "-ba", "-"], ["nl", "-ba", "source", "file"],
             ["go", "test", "-race ./..."],
         ):
             check_gate(argv, None)
@@ -234,6 +250,11 @@ def main():
         assert calls.stat().st_size == len(policy), "some commands ran more than once"
         for argv, key in (
             (["rg", "-n", "word", "project"], "rg -n <search-options>"),
+            (["rg", "-in", "--hidden", "-g*.py", "word", "-M120", "project"], "rg -n <search-options>"),
+            (["rg", "-ni", "-m", "3", "--max-columns=50", "word"], "rg -n <search-options>"),
+            (["rg", "-i", "-n", "--max-count=4", "word"], "rg -n <search-options>"),
+            (["git", "grep", "-n", "-e", "two words", "-e", "other", "--", "*.py"],
+             "git grep <numbered-search>"),
             (["rg", "-n", r"\bfoo\s+(bar|baz)$"], "rg -n <search-options>"),
             (["rg", "-n", "-g", "*.py", "two words", "a", "b", "--iglob=!test *"], "rg -n <search-options>"),
             (["git", "diff", "--name-only", "HEAD~1"], "git diff --name-only <revisions-and-paths>"),
@@ -266,13 +287,28 @@ def main():
         assert restore_groups(grouped) == first + second + first
         for bad in (b"unrecognized\n", b"a:b:1:ambiguous\n", b"no newline", b"bad:\xff\n"):
             assert invoke(search, first + bad).stdout == first + bad
+        assert restore_groups(invoke(["rg", "-n", "-i", "text", "-m3"], first).stdout) == first
+        # This grouping saves more than 64 bytes, but only 8% of the input.
+        marginal = (b"abcdefghij:5:" + b"x" * 72 + b"\n") * 16
+        assert restore_groups(invoke(search, marginal).stdout) == marginal
+        assert invoke(["rg", "-ni", "text"], marginal).stdout == marginal
+        grep = ["git", "grep", "-in", "-E", "word", "HEAD", "--", "project"]
+        assert restore_groups(invoke(grep, GREP).stdout) == GREP
+        for bad in (b"other:file:2:match\n", b"HEAD:a:b:1:ambiguous\n", b"HEAD:x-5-context\n"):
+            assert invoke(grep, GREP + bad).stdout == GREP + bad
+        nl = ["nl", "-ba", "source file"]
+        unpadded = invoke(nl, NUMBERED).stdout
+        assert unpadded == b"".join(line.lstrip(b" ") for line in NUMBERED.splitlines(keepends=True))
+        for bad in (b"     2 missing tab\n", b"     0\ttext\n", b"1\ttext\n", b"     1\tno newline"):
+            assert invoke(nl, NUMBERED + bad).stdout == NUMBERED + bad
 
         # Execute the actual Bash rewrite with a fixture rg and the system
         # head. The count applies to raw matches, never to RTK headings.
         original = "rg -n 'text|$(touch unexpected)' -g '*.py' project | head -n 16"
         updated = rewrite(original)
         assert updated and not rewrite(original + " | cat")
-        assert not rewrite("rg --files . | head")
+        assert not rewrite("rg --files . | rg text")
+        assert not rewrite("nl -ba 'source file' | head")
         assert run("hook", "view-key", "--head", "--", "git", "status").returncode == 1
         stdout.write_bytes(first + second)
         expected = b"".join((first + second).splitlines(keepends=True)[:16])
@@ -295,6 +331,28 @@ def main():
         warning = shell(updated, warning=b"diagnostic\n")
         assert (warning.stdout, warning.stderr) == (expected, b"diagnostic\n")
         assert shell("head() { cat; }; " + updated).stdout == first + second
+
+        for command, raw in (
+            ("rg -ni -m3 'text' project", first + second),
+            ("git grep -nE 'one|two' HEAD -- project", GREP),
+            ("rg --files project", GIT_PATHS),
+            ("rg --files --hidden -g '*.py' project", GIT_PATHS),
+        ):
+            stdout.write_bytes(raw)
+            limited = rewrite(command + " | head -12")
+            assert limited, command
+            expected = b"".join(raw.splitlines(keepends=True)[:12])
+            result = shell(limited)
+            assert result.returncode == 0 and not result.stderr
+            if command.startswith("rg --files"):
+                heading = b"Prefix on every following line: " + ROOT_PATH + b"\n"
+                assert result.stdout == heading + expected.replace(ROOT_PATH, b"")
+            else:
+                assert restore_groups(result.stdout) == expected
+            failed = shell("set -o pipefail; " + limited, "7")
+            assert (failed.returncode, failed.stdout) == (7, expected)
+            warning = shell(limited, warning=b"diagnostic\n")
+            assert (warning.stdout, warning.stderr) == (expected, b"diagnostic\n")
 
         # Merged output must retain the kernel's write order. For separate
         # pipes, a diagnostic must release the pending stdout before exit.

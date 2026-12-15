@@ -6,6 +6,7 @@ match_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
 
 [filters.rg-files.view]
 allowlist_key = "rg --files <directory>"
+allow_head = true
 
 [filters.rg-files.view.operation]
 kind = "best-paths"
@@ -124,7 +125,7 @@ argument = 3
 
 [filters.rg-match-lines]
 # The view validates the unjoined argv, including glob values and paths.
-match_command = '^rg -n .+$'
+match_command = '^rg (?:-n|-ni|-in|-i) .+$'
 
 [filters.rg-match-lines.view]
 allowlist_key = "rg -n <search-options>"
@@ -220,6 +221,7 @@ exclude_command = '^rg --files [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'
 
 [filters.rg-file-options.view]
 allowlist_key = "rg --files <file-options>"
+allow_head = true
 
 [filters.rg-file-options.view.operation]
 kind = "best-paths"
@@ -324,3 +326,23 @@ allowlist_key = "journalctl <tail-options>"
 [filters.journal-tail-options.view.operation]
 kind = "group-prefixes"
 pattern = '^(?P<prefix>(?:[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}|[0-9T:+.Z-]{19,35}) [A-Za-z0-9_.-]+ [A-Za-z0-9_.@/-]+(?:\[[0-9]+\])?: )'
+
+[filters.git-grep]
+match_command = '^git grep .+$'
+
+[filters.git-grep.view]
+allowlist_key = "git grep <numbered-search>"
+allow_head = true
+min_savings_percent = 10
+
+[filters.git-grep.view.operation]
+kind = "git-grep"
+
+[filters.numbered-file]
+match_command = '^nl -ba .+$'
+
+[filters.numbered-file.view]
+allowlist_key = "nl -ba <file>"
+
+[filters.numbered-file.view.operation]
+kind = "unpad-line-numbers"
