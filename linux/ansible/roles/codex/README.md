@@ -116,6 +116,15 @@ prompts. Fish also skips its theme download and interactive aliases, and removes
 the destructive Git wrappers that wait for confirmation. Human terminals retain
 their usual startup and confirmations.
 
+Git over SSH in Codex uses `GIT_SSH_COMMAND` with `-F ~/.config/codex/ssh_config`.
+In the Linux sandbox root-owned SSH includes can appear owned by nobody, so
+OpenSSH rejects them before connecting. The role inlines Arch's
+`/etc/ssh/ssh_config.d/*.conf` in order. Rerun the role after drop-in changes.
+The user's `~/.ssh/config` stays live. This assumes Arch's stock main config
+and self-contained drop-ins. The override takes precedence over Git's
+`core.sshCommand` even for approved commands outside the sandbox.
+Direct `ssh` commands keep their usual configuration.
+
 For Git 2.54+, the role installs named `commit-msg` and `pre-commit` hooks through a system
 Git config include. The hooks run when Codex sets `CODEX_COMMIT_CHECKS=1` in its
 tool environment and coexist with repository hooks. Older Git versions and
