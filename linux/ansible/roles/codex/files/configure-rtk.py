@@ -102,10 +102,12 @@ LEGACY_ALLOWLIST = [
 # Only known bundled policies can advance automatically. TOML trust is
 # byte-for-byte, while allowlists can have different JSON formatting.
 PREVIOUS_ALLOWLIST_SHA256 = {
+    "bd3f9e1d23db990aba7ef69ad3edc895747f9a3af017275ab7a2f741e8cce322",
     "06d3f7024f2c69857bfc13c20d22be57dab1795c717cd2eedfd0a06d8f429d33",
     "eae6dea5a758cb8155ee85299ce7e0e440169ac69ef2a01e4451d917a62f68a3",
 }
 PREVIOUS_FILTERS_SHA256 = {
+    "060a2333b6875daac4940decb5ee01dbf32cce6f41181172ad9161926d6e16e2",
     "385cca59facfd1050830220dd702a12069908279cac9a4e56751a3c5d97bf710",
     "17b03a1fbead55519757042f493b690b084bcff19d675186413863771a1ac9f8",
     "32a944209bdae6d4540c68233ff9346442f6145c114b28b8dd31a1e01c4e69c6",

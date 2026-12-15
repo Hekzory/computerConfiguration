@@ -318,7 +318,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,559 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -368,6 +368,8 @@
 +    StripExactLines { lines: Vec<String> },
 +    DirectoryPrefix { argument: usize },
 +    GroupPrefixes { pattern: String },
++    GitGrep,
++    UnpadLineNumbers,
 +    GroupPaths,
 +    BestPaths { argument: Option<usize> },
 +    GroupUrlColumn { column: usize, row_pattern: String },
@@ -379,6 +381,8 @@
 +    StripExactLines(Vec<Vec<u8>>),
 +    DirectoryPrefix(usize),
 +    GroupPrefixes(Regex),
++    GitGrep,
++    UnpadLineNumbers,
 +    GroupPaths,
 +    BestPaths { argument: Option<usize> },
 +    GroupUrlColumn { column: usize, row_pattern: Regex },
@@ -429,6 +433,8 @@
 +                Operation::GroupPrefixes(pattern)
 +            }
 +            OperationDef::GroupPaths => Operation::GroupPaths,
++            OperationDef::GitGrep => Operation::GitGrep,
++            OperationDef::UnpadLineNumbers => Operation::UnpadLineNumbers,
 +            OperationDef::BestPaths { argument: Some(0) } => {
 +                return Err("best-paths argument is one-based".into());
 +            }
@@ -477,9 +483,33 @@
 +}
 +
 +impl View {
++    // A small byte saving can still add tokens for short, scattered matches.
++    // Keep the previous threshold for plain listings and the original -n grammar.
++    fn expanded_rg(&self, argv: &[OsString], head: bool) -> bool {
++        match self.allowlist_key.as_deref() {
++            Some("rg --files <directory>" | "rg --files <file-options>") => head,
++            Some("rg -n <search-options>") => {
++                argv.iter().skip(1).filter_map(|s| s.to_str()).any(|arg| {
++                    let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
++                    arg.starts_with('-') && !matches!(flag, "-n" | "-g" | "--glob" | "--iglob")
++                })
++            }
++            _ => false,
++        }
++    }
++
 +    fn matches_arguments(&self, argv: &[OsString], head: bool) -> bool {
 +        if head
-+            && !(self.allow_head && self.allowlist_key.as_deref() == Some("rg -n <search-options>"))
++            && !(self.allow_head
++                && matches!(
++                    self.allowlist_key.as_deref(),
++                    Some(
++                        "rg -n <search-options>"
++                            | "git grep <numbered-search>"
++                            | "rg --files <directory>"
++                            | "rg --files <file-options>"
++                    )
++                ))
 +        {
 +            return false;
 +        }
@@ -522,6 +552,8 @@
 +            })?
 +            .into_bytes(),
 +            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::GitGrep => git_grep(view_text(raw)?, argv)?.into_bytes(),
++            Operation::UnpadLineNumbers => unpad_line_numbers(view_text(raw)?)?.into_bytes(),
 +            Operation::BestPaths { .. } => best_paths(view_text(raw)?)?.into_bytes(),
 +            Operation::GroupUrlColumn {
 +                column,
@@ -544,6 +576,50 @@
 +            .any(|c| c.is_control() && c != '\n' && c != '\t')
 +        && !OTHER_CONTROL.is_match(text))
 +    .then_some(text)
++}
++
++fn unpad_line_numbers(text: &str) -> Option<String> {
++    let mut out = String::with_capacity(text.len());
++    for line in text.split_inclusive('\n') {
++        let (field, _) = line.split_once('\t')?;
++        let digits = field.trim_start_matches(' ');
++        if field.len() != 6
++            || digits.is_empty()
++            || digits.starts_with('0')
++            || !digits.bytes().all(|b| b.is_ascii_digit())
++        {
++            return None;
++        }
++        // Strip only the padding supplied by nl. Keep its tab and all source bytes.
++        out.push_str(&line[field.len() - digits.len()..]);
++    }
++    Some(out)
++}
++
++fn git_grep(text: &str, argv: &[OsString]) -> Option<String> {
++    let (_, args) = argv.split_first()?;
++    let args = args
++        .iter()
++        .map(|s| s.to_str())
++        .collect::<Option<Vec<_>>>()?;
++    let revision = arguments::git_grep(&args)?;
++    group_prefixes(text, |line| {
++        let row = if revision.is_empty() {
++            line
++        } else {
++            line.strip_prefix(revision)?.strip_prefix(':')?
++        };
++        let (path, suffix) = row.split_once(':')?;
++        let (number, _) = suffix.split_once(':')?;
++        if path.is_empty()
++            || path.contains('\t')
++            || number.is_empty()
++            || !number.bytes().all(|b| b.is_ascii_digit())
++        {
++            return None;
++        }
++        Some(&line[..line.len() - suffix.len()])
++    })
 +}
 +
 +fn path_view(text: &str, directory: &str) -> Option<String> {
@@ -727,7 +803,7 @@
 +
 +pub fn run(argv: &[OsString], head: Option<std::num::NonZeroU64>, pipefail: bool) -> Result<i32> {
 +    if let Some(lines) = head {
-+        let (head_program, search) = argv.split_first().context("expected head and rg")?;
++        let (head_program, search) = argv.split_first().context("expected head and a search")?;
 +        anyhow::ensure!(!search.is_empty(), "expected a search command");
 +        // A hashed executable can have a different basename. Still run
 +        // the resolved pipeline once, leaving unrecognized tools unfiltered.
@@ -785,7 +861,16 @@
 +        if let Some(lines) = head {
 +            write!(label, " | head -n {lines}")?;
 +        }
-+        stream::run_byte_view(&mut child, LIMIT, |raw| view.apply(raw, argv), &label)
++        let expanded = view.expanded_rg(argv, head.is_some());
++        stream::run_byte_view(
++            &mut child,
++            LIMIT,
++            |raw| {
++                view.apply(raw, argv)
++                    .filter(|out| !expanded || out.len() * 100 <= raw.len() * 90)
++            },
++            &label,
++        )
 +    } else {
 +        Ok(stream::status_to_exit_code(child.status()?))
 +    }
@@ -795,7 +880,7 @@
 +mod tests;
 --- /dev/null
 +++ b/src/core/conservative_view/arguments.rs
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,180 @@
 +//! Validate argv boundaries that cannot be recovered from match_command's display string.
 +use regex::Regex;
 +use std::ffi::OsString;
@@ -807,7 +892,7 @@
 +    let prefix = key.split(' ').next().unwrap_or_default();
 +    if !matches!(
 +        prefix,
-+        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "go" | "journalctl"
++        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "nl" | "go" | "journalctl"
 +    ) {
 +        return true;
 +    }
@@ -825,6 +910,10 @@
 +    };
 +    match key {
 +        "rg -n <search-options>" => search(&args),
++        "git grep <numbered-search>" => git_grep(&args).is_some(),
++        "nl -ba <file>" => {
++            matches!(args.as_slice(), ["-ba", path] if literal(path) && Path::new(path).is_file())
++        }
 +        "journalctl <tail-options>" => journal(&args),
 +        "journalctl --no-pager -n <number>" => {
 +            matches!(args.as_slice(), ["--no-pager", "-n", _]) && journal(&args)
@@ -837,35 +926,101 @@
 +    }
 +}
 +
-+fn search(args: &[&str]) -> bool {
-+    let Some(rest) = args.strip_prefix(&["-n"]) else {
-+        return false;
-+    };
++fn literal(value: &str) -> bool {
 +    // Same printable arguments as Python str.isprintable(), including ASCII space.
 +    static INVALID: LazyLock<Regex> =
 +        LazyLock::new(|| Regex::new(r"[[\p{C}\p{Z}]&&[^ ]]").unwrap());
-+    let mut args = rest.iter().copied();
++    !value.is_empty() && !value.starts_with('-') && !INVALID.is_match(value)
++}
++
++fn positive(value: &str) -> bool {
++    !value.is_empty() && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit())
++}
++
++fn search(args: &[&str]) -> bool {
++    if !matches!(args.first(), Some(&("-n" | "-ni" | "-in" | "-i"))) {
++        return false;
++    }
++    let mut args = args.iter().copied();
 +    let mut positional = Vec::new();
++    let mut numbered = false;
 +    while let Some(arg) = args.next() {
 +        let (flag, inline) = arg
 +            .split_once('=')
 +            .map_or((arg, None), |(k, v)| (k, Some(v)));
-+        let value = if matches!(flag, "-g" | "--glob" | "--iglob") {
-+            inline.or_else(|| args.next()).unwrap_or_default()
-+        } else {
-+            positional.push(arg);
-+            arg
++        let value = match arg {
++            "-n" | "-in" | "-ni" => {
++                numbered = true;
++                continue;
++            }
++            "-i" | "--hidden" => continue,
++            _ if matches!(flag, "-m" | "-M" | "--max-count" | "--max-columns") => {
++                if !positive(inline.or_else(|| args.next()).unwrap_or_default()) {
++                    return false;
++                }
++                continue;
++            }
++            _ if (arg.starts_with("-m") || arg.starts_with("-M")) && positive(&arg[2..]) => {
++                continue;
++            }
++            _ if matches!(flag, "-g" | "--glob" | "--iglob") => {
++                inline.or_else(|| args.next()).unwrap_or_default()
++            }
++            _ if arg.starts_with("-g") => &arg[2..],
++            _ => {
++                positional.push(arg);
++                arg
++            }
 +        };
-+        if value.is_empty() || value.starts_with('-') || INVALID.is_match(value) {
++        if !literal(value) {
 +            return false;
 +        }
 +    }
 +    // A single named file usually has no path prefix in rg's output.
-+    match positional.as_slice() {
-+        [] => false,
-+        [_, path] => Path::new(path).is_dir(),
-+        _ => true,
++    numbered
++        && match positional.as_slice() {
++            [] => false,
++            [_, path] => Path::new(path).is_dir(),
++            _ => true,
++        }
++}
++
++// An empty revision denotes a search in the working tree. Only one revision
++// can appear between the pattern(s) and the optional pathspec separator.
++pub(super) fn git_grep<'a>(args: &[&'a str]) -> Option<&'a str> {
++    static REVISION: LazyLock<Regex> =
++        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*$").unwrap());
++    let mut args = args.strip_prefix(&["grep"])?.iter().copied().peekable();
++    let (mut numbered, mut explicit) = (false, false);
++    while let Some(&arg) = args.peek() {
++        if arg == "-e" {
++            args.next();
++            literal(args.next()?).then_some(())?;
++            explicit = true;
++        } else if let Some(flags) = arg.strip_prefix('-')
++            && !flags.is_empty()
++            && flags.chars().all(|c| "niEF".contains(c))
++        {
++            numbered |= flags.contains('n');
++            args.next();
++        } else {
++            break;
++        }
 +    }
++    if !numbered || (!explicit && !literal(args.next()?)) {
++        return None;
++    }
++    let revision = match args.next_if(|s| *s != "--") {
++        Some(value) if REVISION.is_match(value) => value,
++        Some(_) => return None,
++        None => "",
++    };
++    if let Some(boundary) = args.next()
++        && (boundary != "--" || !args.all(literal))
++    {
++        return None;
++    }
++    Some(revision)
 +}
 +
 +fn journal(args: &[&str]) -> bool {
@@ -908,7 +1063,7 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,391 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
@@ -1248,5 +1403,55 @@
 +        b"tab\tname\n",
 +    ] {
 +        assert!(exact.apply(raw, &[]).is_none());
++    }
++}
++
++#[test]
++fn git_grep_uses_only_the_requested_revision() {
++    let grep = make(OperationDef::GitGrep);
++    let apply = |args: &[&str], raw: &str| {
++        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
++        grep.apply(raw.as_bytes(), &argv)
++    };
++    let file = "src/one file.rs:2:\tmatch:123:text\n".repeat(10);
++    let worktree = ["git", "grep", "-n", "-e", "one", "-e", "two", "--", "src"];
++    let revision = ["git", "grep", "-inE", "one|two", "HEAD~1", "--", "src"];
++    let other = "src/other.rs:15:  exact  text\n".repeat(6);
++    let raw = format!("{file}{other}{file}");
++    assert_eq!(
++        restore_groups(apply(&worktree, &raw).unwrap()),
++        raw.as_bytes()
++    );
++    let history = raw
++        .split_inclusive('\n')
++        .map(|line| format!("HEAD~1:{line}"))
++        .collect::<String>();
++    assert_eq!(
++        restore_groups(apply(&revision, &history).unwrap()),
++        history.as_bytes()
++    );
++    assert!(apply(&revision, &raw).is_none());
++    assert!(apply(&revision, &history.replace("HEAD~1:", "HEAD:")).is_none());
++    assert!(apply(&worktree, &history).is_none());
++}
++
++#[test]
++fn nl_preserves_source_indentation_and_empty_lines() {
++    let view = make(OperationDef::UnpadLineNumbers);
++    let source = "     1\t  \t  text \n     2\t\n 12345\t  3\t4\n123456\tend\n";
++    let compact = view.apply(source.as_bytes(), &[]).unwrap();
++    assert_eq!(
++        compact,
++        b"1\t  \t  text \n2\t\n12345\t  3\t4\n123456\tend\n"
++    );
++    for bad in [
++        "     3 no tab\n",
++        "   004\ttext\n",
++        "1\ttext\n",
++        "1234567\ttext\n",
++        "\n",
++    ] {
++        let raw = format!("{source}{bad}");
++        assert!(view.apply(raw.as_bytes(), &[]).is_none());
 +    }
 +}
