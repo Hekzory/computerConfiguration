@@ -275,7 +275,11 @@ def main():
         assert invoke(["rg", "--files", "configuration"], tiny).stdout == tiny
         listing = (b"./long directory/nested/one.py\n" * 22 + b"./other directory/two.py\n" * 24)
         paths = invoke(["rg", "--files", "."], listing).stdout
-        assert paths.startswith(b"Paths grouped by directory.") and paths.count(b"\tone.py\n") == 22
+        assert paths == (
+            b"Prepend each directory to the indented names.\n"
+            b"./long directory/nested/\n" + b" one.py\n" * 22
+            + b"./other directory/\n" + b" two.py\n" * 24
+        )
         assert invoke(["rg", "--files", "project"], GIT_PATHS).stdout.startswith(
             b"Prefix on every following line: " + ROOT_PATH
         )
