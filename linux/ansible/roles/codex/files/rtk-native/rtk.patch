@@ -1,47 +1,53 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -824,0 +825,11 @@
+@@ -824,0 +825,14 @@
 +    /// Execute an exact command with a conservative output view
 +    View {
-+        /// Run HEAD -n LINES after the search. Pass HEAD immediately before the search argv.
++        /// Run HEAD -n LINES after the command. Pass HEAD before the command argv.
 +        #[arg(long, value_name = "LINES")]
 +        head: Option<std::num::NonZeroU64>,
++        /// Permit only a static sed -n range after nl -ba.
++        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
++        sed: Option<String>,
 +        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
 +        pipefail: bool,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1284,0 +1296,9 @@
+@@ -1284,0 +1299,12 @@
 +    /// Print the conservative view allowlist key for exact argv, without running it
 +    ViewKey {
-+        /// Require an explicit post-head view for the search.
++        /// Require an explicit post-head view.
 +        #[arg(long)]
 +        head: bool,
++        /// Permit only a static sed -n range after nl -ba.
++        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
++        sed: Option<String>,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1963,0 +1984,5 @@
+@@ -1963,0 +1990,5 @@
 +    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
 +        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
 +        return core::conservative_view::execute(&argv, Some(view));
 +    }
 +
-@@ -3692,0 +3718,8 @@
-+            HookCommands::ViewKey { args, head } => {
-+                if let Some(key) = core::conservative_view::key(&args, head) {
+@@ -3692,0 +3724,8 @@
++            HookCommands::ViewKey { args, head, sed } => {
++                if let Some(key) = core::conservative_view::key(&args, head, sed.is_some()) {
 +                    println!("{key}");
 +                    0
 +                } else {
 +                    1
 +                }
 +            }
-@@ -3738,0 +3772,4 @@
+@@ -3738,0 +3778,4 @@
 +        }
 +
-+        Commands::View { args, head, pipefail } => {
-+            core::conservative_view::run(&args, head, pipefail)?
++        Commands::View { args, head, sed, pipefail } => {
++            core::conservative_view::run(&args, head, sed, pipefail)?
 --- a/src/core/constants.rs
 +++ b/src/core/constants.rs
 @@ -12,0 +13 @@
@@ -318,7 +324,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,676 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -347,6 +353,8 @@
 +    allowlist_key: Option<String>,
 +    #[serde(default)]
 +    allow_head: bool,
++    #[serde(default)]
++    allow_sed: bool,
 +    #[serde(default = "default_minimum")]
 +    min_savings_percent: usize,
 +    #[serde(default = "default_bytes")]
@@ -395,6 +403,7 @@
 +pub struct View {
 +    allowlist_key: Option<String>,
 +    allow_head: bool,
++    allow_sed: bool,
 +    min_savings_percent: usize,
 +    min_savings_bytes: usize,
 +    operation: Operation,
@@ -457,6 +466,7 @@
 +        Ok(View {
 +            allowlist_key: self.allowlist_key,
 +            allow_head: self.allow_head,
++            allow_sed: self.allow_sed,
 +            min_savings_percent: self.min_savings_percent,
 +            min_savings_bytes: self.min_savings_bytes,
 +            operation,
@@ -478,10 +488,10 @@
 +    toml_filter::find_matching_filter(&command)
 +}
 +
-+pub fn key(argv: &[OsString], head: bool) -> Option<&'static str> {
++pub fn key(argv: &[OsString], head: bool, sed: bool) -> Option<&'static str> {
 +    let filter = lookup(argv)?;
 +    let view = filter.view.as_ref()?;
-+    view.matches_arguments(argv, head)
++    view.matches_arguments(argv, head, sed)
 +        .then(|| view.allowlist_key.as_deref().unwrap_or(&filter.name))
 +}
 +
@@ -501,7 +511,10 @@
 +        }
 +    }
 +
-+    fn matches_arguments(&self, argv: &[OsString], head: bool) -> bool {
++    fn matches_arguments(&self, argv: &[OsString], head: bool, sed: bool) -> bool {
++        if sed && !(self.allow_sed && self.allowlist_key.as_deref() == Some("nl -ba <file>")) {
++            return false;
++        }
 +        if head
 +            && !(self.allow_head
 +                && matches!(
@@ -509,6 +522,7 @@
 +                    Some(
 +                        "rg -n <search-options>"
 +                            | "git grep <numbered-search>"
++                            | "nl -ba <file>"
 +                            | "rg --files <directory>"
 +                            | "rg --files <file-options>"
 +                    )
@@ -890,34 +904,52 @@
 +    Some(output)
 +}
 +
-+pub fn run(argv: &[OsString], head: Option<std::num::NonZeroU64>, pipefail: bool) -> Result<i32> {
-+    if let Some(lines) = head {
-+        let (head_program, search) = argv.split_first().context("expected head and a search")?;
-+        anyhow::ensure!(!search.is_empty(), "expected a search command");
-+        // A hashed executable can have a different basename. Still run
-+        // the resolved pipeline once, leaving unrecognized tools unfiltered.
-+        let view = if Path::new(head_program)
-+            .file_name()
-+            .is_some_and(|s| s == "head")
-+        {
-+            lookup(search).and_then(|filter| filter.view.as_ref())
++pub fn sed_range(value: &str) -> Result<String, String> {
++    fn line(s: &str) -> Option<u64> {
++        if s.len() > 19 || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
++            return None;
++        }
++        s.parse().ok()
++    }
++    if let Some((start, end)) = value.strip_suffix('p').and_then(|s| s.split_once(','))
++        && let (Some(first), Some(last)) = (line(start), line(end))
++        && first <= last
++    {
++        return Ok(value.to_owned());
++    }
++    Err("expected a positive, ordered A,Bp range".into())
++}
++
++pub fn run(
++    argv: &[OsString],
++    head: Option<std::num::NonZeroU64>,
++    sed: Option<String>,
++    pipefail: bool,
++) -> Result<i32> {
++    let selector = head
++        .map(|n| ("head", n.to_string()))
++        .or_else(|| sed.map(|s| ("sed", s)));
++    if let Some((name, value)) = selector {
++        let (program, source) = argv.split_first().context("missing line selector")?;
++        anyhow::ensure!(!source.is_empty(), "expected a command");
++        // Hashed executables may have other basenames. Run them unfiltered.
++        let view = if Path::new(program).file_name().is_some_and(|s| s == name) {
++            lookup(source).and_then(|filter| filter.view.as_ref())
 +        } else {
 +            None
 +        };
-+        // Bash connects the original tools before RTK sees any output. The
-+        // script is constant. Even expressions containing shell syntax travel
-+        // exclusively as positional arguments, never as command text.
++        // Both selectors take -n VALUE. Shell syntax never comes from argv.
 +        let mut child = Command::new("/usr/bin/bash");
 +        child.env_remove("BASH_ENV").env_remove("SHELLOPTS");
 +        if pipefail {
 +            child.args(["-o", "pipefail"]);
 +        }
 +        child
-+            .args(["-c", r#""${@:3}" | "$1" -n "$2""#, "rtk-head"])
-+            .arg(head_program)
-+            .arg(lines.to_string())
-+            .args(search);
-+        return display(search, view, child, Some(lines));
++            .args(["-c", r#""${@:3}" | "$1" -n "$2""#, "rtk-lines"])
++            .arg(program)
++            .arg(&value)
++            .args(source);
++        return display(source, view, child, Some((name, &value)));
 +    }
 +    let view = lookup(argv).and_then(|filter| filter.view.as_ref());
 +    execute(argv, view)
@@ -936,21 +968,23 @@
 +    argv: &[OsString],
 +    view: Option<&View>,
 +    mut child: Command,
-+    head: Option<std::num::NonZeroU64>,
++    selector: Option<(&str, &str)>,
 +) -> Result<i32> {
++    let head = matches!(selector, Some(("head", _)));
++    let sed = matches!(selector, Some(("sed", _)));
 +    let interactive =
 +        io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal();
 +    if let Some(view) = view
-+        && view.matches_arguments(argv, head.is_some())
++        && view.matches_arguments(argv, head, sed)
 +        && !interactive
 +        && user_env::var("RTK_DISABLED").as_deref() != Some("1")
 +    {
 +        let visible: Vec<_> = argv.iter().map(|arg| arg.to_string_lossy()).collect();
 +        let mut label = shell::display_command(&visible);
-+        if let Some(lines) = head {
-+            write!(label, " | head -n {lines}")?;
++        if let Some((name, value)) = selector {
++            write!(label, " | {name} -n {value}")?;
 +        }
-+        let expanded = view.expanded_rg(argv, head.is_some());
++        let expanded = view.expanded_rg(argv, head);
 +        stream::run_byte_view(
 +            &mut child,
 +            LIMIT,
@@ -1152,13 +1186,14 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,499 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
 +    ViewDef {
 +        allowlist_key: None,
 +        allow_head: false,
++        allow_sed: false,
 +        min_savings_percent: 5,
 +        min_savings_bytes: 0,
 +        operation,
@@ -1376,6 +1411,7 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            allow_head: false,
++            allow_sed: false,
 +            min_savings_percent: 101,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPaths,
@@ -1387,6 +1423,7 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            allow_head: false,
++            allow_sed: false,
 +            min_savings_percent: 5,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::GroupPrefixes {
@@ -1400,6 +1437,7 @@
 +        ViewDef {
 +            allowlist_key: None,
 +            allow_head: false,
++            allow_sed: false,
 +            min_savings_percent: 5,
 +            min_savings_bytes: 0,
 +            operation: OperationDef::DirectoryPrefix { argument: 0 },
@@ -1625,4 +1663,26 @@
 +            .unwrap()
 +            .starts_with("Prefix on every")
 +    );
++}
++
++#[test]
++fn sed_accepts_only_a_single_positive_ordered_range() {
++    for s in ["1,1p", "2,372p", "1,9999999999999999999p"] {
++        assert_eq!(sed_range(s).unwrap(), s);
++    }
++    for s in [
++        "0,1p",
++        "01,3p",
++        "1,02p",
++        "2,1p",
++        "+1,3p",
++        "1,2p;3,4p",
++        "1,2e id",
++        "1,2p\n",
++        "1,$p",
++        "1,2p file",
++        "1,10000000000000000000p",
++    ] {
++        assert!(sed_range(s).is_err(), "{s}");
++    }
 +}

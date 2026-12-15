@@ -341,7 +341,12 @@ def main():
         updated = rewrite(original)
         assert updated and not rewrite(original + " | cat")
         assert not rewrite("rg --files . | rg text")
-        assert not rewrite("nl -ba 'source file' | head")
+        assert not rewrite("nl -ba 'source file' | sed -n '1,2p;3,4p'")
+        assert not rewrite("nl -ba 'source file' | sed -n '1,3w unexpected'")
+        assert not rewrite("rg -n text project | sed -n '1,5p'")
+        assert run("hook", "view-key", "--sed", "1,5p", "--", *search).returncode == 1
+        for options in (["--sed", "1,3e id"], ["--sed", "3,2p"], ["--head", "2", "--sed", "1,2p"]):
+            assert run("view", *options, "--", "/usr/bin/sed", tools / "nl", "-ba", "source file").returncode == 2
         assert run("hook", "view-key", "--head", "--", "git", "status").returncode == 1
         stdout.write_bytes(first + second)
         expected = b"".join((first + second).splitlines(keepends=True)[:16])
@@ -386,6 +391,27 @@ def main():
             assert (failed.returncode, failed.stdout) == (7, expected)
             warning = shell(limited, warning=b"diagnostic\n")
             assert (warning.stdout, warning.stderr) == (expected, b"diagnostic\n")
+
+        stdout.write_bytes(NUMBERED)
+        rows = NUMBERED.splitlines(keepends=True)
+        for selector, selected in (("head -n 25", rows[:25]), ("sed -n '7,38p'", rows[6:38])):
+            updated = rewrite(f"nl -ba 'source file' | {selector}")
+            assert updated
+            raw = b"".join(selected)
+            compact = b"".join(row.lstrip(b" ") for row in selected)
+            result = shell(updated)
+            assert (result.returncode, result.stdout, result.stderr) == (0, compact, b"")
+            assert shell("export RTK_DISABLED=1; " + updated).stdout == raw
+            assert shell(selector.split()[0] + "() { cat; }; " + updated).stdout == NUMBERED
+            failed = shell("set -o pipefail; " + updated, "7")
+            assert (failed.returncode, failed.stdout) == (7, raw)
+            assert shell(updated, "7").returncode == 0
+            warning = shell(updated, warning=b"diagnostic\n")
+            assert (warning.stdout, warning.stderr) == (raw, b"diagnostic\n")
+        # A quoted pipe and shell syntax in a filename stay in a single argument.
+        unusual = "a | $(touch unexpected)"
+        (root / unusual).touch()
+        assert shell(rewrite(f"nl -ba '{unusual}' | sed -n '2,2p'")).stdout == rows[1]
 
         # Merged output must retain the kernel's write order. For separate
         # pipes, a diagnostic must release the pending stdout before exit.
