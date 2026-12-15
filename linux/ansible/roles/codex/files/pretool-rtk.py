@@ -8,7 +8,12 @@ import sys
 ALLOWLIST = os.path.join(os.path.dirname(__file__), "rtk-allowlist.json")
 SEARCH = "rg -n <search-options>"
 GIT_GREP = "git grep <numbered-search>"
-HEAD_KEYS = {SEARCH, GIT_GREP, "rg --files <directory>", "rg --files <file-options>"}
+NUMBERED_FILE = "nl -ba <file>"
+PIPE_KEYS = {
+    "head": {SEARCH, GIT_GREP, "rg --files <directory>", "rg --files <file-options>", NUMBERED_FILE},
+    "sed": {NUMBERED_FILE},
+}
+SED = re.compile(r"sed -n '([1-9][0-9]{0,18}),([1-9][0-9]{0,18})p'")
 HEAD = re.compile(r"head(?: (?:-n ?|-|--lines[= ])([1-9][0-9]{0,18}))?")
 # A tilde inside HEAD~1 is literal. Keep shell expansions out of unquoted
 # arguments, and accept regular expressions and globs inside single quotes.
@@ -146,7 +151,7 @@ def matches_allowlist_key(argv, key, cwd):
         return matches_rg_search(argv, cwd)
     if key == GIT_GREP:
         return matches_git_grep(argv)
-    if key == "nl -ba <file>":
+    if key == NUMBERED_FILE:
         return (len(argv) == 3 and argv[:2] == ["nl", "-ba"] and literal(argv[2])
                 and os.path.isfile(os.path.join(cwd, argv[2])))
     if argv[:2] in (["gh", "api"], ["glab", "api"]) and len(argv) > 2 and argv[2].lower() == "graphql":
@@ -177,13 +182,17 @@ def matches_allowlist_key(argv, key, cwd):
     )
 
 
-def native_key(binary, argv, cwd, lines):
+def native_key(binary, argv, cwd, pipeline):
     # Most Bash events do not need a process or even the subprocess module.
     import subprocess
 
+    options = []
+    if pipeline:
+        tool, value = pipeline
+        options = ["--head"] if tool == "head" else ["--sed", value]
     try:
         result = subprocess.run(
-            [binary, "hook", "view-key", *(["--head"] if lines else []), "--", *argv],
+            [binary, "hook", "view-key", *options, "--", *argv],
             cwd=cwd, capture_output=True, text=True, timeout=1, check=False,
         )
     except subprocess.TimeoutExpired:
@@ -191,7 +200,7 @@ def native_key(binary, argv, cwd, lines):
     return result.stdout.rstrip("\n") if result.returncode == 0 else None
 
 
-def view_command(binary, original, command, program, lines):
+def view_command(binary, original, command, program, pipeline):
     import shlex
 
     # Resolve executables in the original shell, including its hash table.
@@ -199,10 +208,11 @@ def view_command(binary, original, command, program, lines):
     condition = f'[[ "$(builtin type -t -- {program})" == file ]]'
     options = ""
     executable = f'"$(builtin type -p -- {program})"'
-    if lines:
-        condition += ' && [[ "$(builtin type -t -- head)" == file ]]'
-        options = f'--head {lines} --pipefail="$([[ -o pipefail ]] && builtin printf true || builtin printf false)" '
-        executable = '"$(builtin type -p -- head)" ' + executable
+    if pipeline:
+        tool, value = pipeline
+        condition += f' && [[ "$(builtin type -t -- {tool})" == file ]]'
+        options = f'--{tool} {value} --pipefail="$([[ -o pipefail ]] && builtin printf true || builtin printf false)" '
+        executable = f'"$(builtin type -p -- {tool})" ' + executable
     return (
         f'if {condition}; then '
         f'{shlex.quote(binary)} view {options}-- {executable}{command[len(program):]}; '
@@ -223,16 +233,20 @@ def main():
     if not isinstance(original, str):
         return
     command = original
-    lines = None
+    pipeline = None
     if not SIMPLE_COMMAND.fullmatch(command):
-        # A quoted pipe is part of the pattern. Only a final, static head
-        # can follow a complete, independently valid search command.
+        # Split only a final, static selector. Earlier quoted pipes stay literal.
         left, _, right = command.rpartition("|")
         command = left.rstrip(" ")
-        head = HEAD.fullmatch(right.lstrip(" "))
-        if not head or not command.startswith(("rg ", "git grep ")) or not SIMPLE_COMMAND.fullmatch(command):
+        if not command.startswith(("rg ", "git grep ", "nl -ba ")) or not SIMPLE_COMMAND.fullmatch(command):
             return
-        lines = head[1] or "10"
+        right = right.lstrip(" ")
+        if head := HEAD.fullmatch(right):
+            pipeline = ("head", head[1] or "10")
+        elif command.startswith("nl -ba ") and (sed := SED.fullmatch(right)) and int(sed[1]) <= int(sed[2]):
+            pipeline = ("sed", f"{sed[1]},{sed[2]}p")
+        else:
+            return
 
     with open(ALLOWLIST, encoding="utf-8") as stream:
         approved = json.load(stream)
@@ -254,7 +268,7 @@ def main():
     argv = shlex.split(command)
     if custom is not None:
         executable = custom.get("executable")
-        if lines or not isinstance(executable, str):
+        if pipeline or not isinstance(executable, str):
             return
         if (not os.path.isabs(executable) or os.path.basename(executable) != program
                 or not os.path.isfile(executable) or not os.access(executable, os.X_OK)):
@@ -265,21 +279,21 @@ def main():
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             return
         candidates = None
-        if lines or command not in approved:
+        if pipeline or command not in approved:
             # Limit the native lookup to viable shapes. Its returned key
             # must still match this argv and the user's allowlist.
             candidates = {
                 entry for entry in approved
                 if isinstance(entry, str) and entry.partition(" ")[0] == program
-                and (not lines or entry in HEAD_KEYS)
+                and (not pipeline or entry in PIPE_KEYS[pipeline[0]])
                 and matches_allowlist_key(argv, entry, cwd)
             }
             if not candidates:
                 return
-        key = native_key(binary, argv, cwd, lines)
+        key = native_key(binary, argv, cwd, pipeline)
         if not key or (candidates is not None and key not in candidates):
             return
-        updated = view_command(binary, original, command, program, lines)
+        updated = view_command(binary, original, command, program, pipeline)
 
     tool_input["command"] = updated
     print(json.dumps({"hookSpecificOutput": {

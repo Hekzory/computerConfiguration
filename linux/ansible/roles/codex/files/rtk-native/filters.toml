@@ -342,6 +342,8 @@ match_command = '^nl -ba .+$'
 
 [filters.numbered-file.view]
 allowlist_key = "nl -ba <file>"
+allow_head = true
+allow_sed = true
 
 [filters.numbered-file.view.operation]
 kind = "unpad-line-numbers"
