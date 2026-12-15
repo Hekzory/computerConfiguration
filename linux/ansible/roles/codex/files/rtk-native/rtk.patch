@@ -318,7 +318,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,598 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -631,10 +631,49 @@
 +    Some(output)
 +}
 +
-+// Compare both reversible layouts on the same captured bytes. apply() then
-+// compares the winner with the original, including all heading overhead.
++// Full paths and directory headings start in column one. Only names under
++// a repeated directory get a one-space indent (also cheap in JSON strings).
++fn compact_paths(text: &str) -> Option<String> {
++    let mut out = String::from("Prepend each directory to the indented names.\n");
++    let mut lines = text.lines().peekable();
++    while let Some(line) = lines.next() {
++        if line.starts_with(char::is_whitespace) || line.starts_with('"') {
++            return None;
++        }
++        let Some((dir, name)) = line.rsplit_once('/') else {
++            writeln!(out, "{line}").ok()?;
++            continue;
++        };
++        let same_dir = |next: &&str| next.rsplit_once('/').is_some_and(|(d, _)| d == dir);
++        if !lines.peek().is_some_and(same_dir) {
++            writeln!(out, "{line}").ok()?;
++            continue;
++        }
++        writeln!(out, "{dir}/").ok()?;
++        let mut name = name;
++        loop {
++            if name.starts_with(char::is_whitespace) {
++                return None;
++            }
++            writeln!(out, " {name}").ok()?;
++            let Some(next) = lines.next_if(same_dir) else {
++                break;
++            };
++            name = &next[dir.len() + 1..];
++        }
++    }
++    Some(out)
++}
++
++// Compare complete layouts, including headings, before applying the
++// absolute and relative thresholds against the original.
 +fn best_paths(text: &str) -> Option<String> {
-+    let grouped = git_paths(text)?;
++    let mut grouped = git_paths(text)?;
++    if let Some(compact) = compact_paths(text)
++        && compact.len() < grouped.len()
++    {
++        grouped = compact;
++    }
 +    let mut lines = text.lines();
 +    let first = lines.next()?;
 +    let mut shared = first.len();
@@ -1063,7 +1102,7 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,428 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
@@ -1392,9 +1431,9 @@
 +        path_view(&one, "src/subdirectory/long name").unwrap()
 +    );
 +    let many = format!("{}{}", one, "./other/a-long-directory/γ.txt\n".repeat(12));
-+    assert_eq!(best_paths(&many), git_paths(&many));
++    assert_eq!(best_paths(&many), compact_paths(&many));
 +    let mixed = format!("{}{}", one, "src/other/a-long-directory/γ.txt\n".repeat(12));
-+    assert_eq!(best_paths(&mixed), git_paths(&mixed));
++    assert_eq!(best_paths(&mixed), compact_paths(&mixed));
 +    let exact = make(OperationDef::BestPaths { argument: None });
 +    for raw in [
 +        b"src/a\nsrc/b\n".as_slice(),
@@ -1453,5 +1492,42 @@
 +    ] {
 +        let raw = format!("{source}{bad}");
 +        assert!(view.apply(raw.as_bytes(), &[]).is_none());
++    }
++}
++
++#[test]
++fn compact_listings_keep_singletons_order_and_exact_names() {
++    let block = "src/длинное имя/";
++    let raw =
++        format!("README\n{block}a b\n{block}a b\ndocs/guide\n{block}x\n{block}β\nsrc/file\nroot\n");
++    let compact = best_paths(&raw).unwrap();
++    assert_eq!(
++        compact,
++        format!(
++            "Prepend each directory to the indented names.\nREADME\n{block}\n a b\n a b\ndocs/guide\n{block}\n x\n β\nsrc/file\nroot\n"
++        )
++    );
++    let mut restored = String::new();
++    let mut heading = "";
++    for line in compact.lines().skip(1) {
++        if let Some(name) = line.strip_prefix(' ') {
++            writeln!(restored, "{heading}{name}").unwrap();
++        } else if line.ends_with('/') {
++            heading = line;
++        } else {
++            writeln!(restored, "{line}").unwrap();
++        }
++    }
++    assert_eq!(restored, raw);
++    for ambiguous in [
++        " root",
++        "a/ x\na/y",
++        "a/x\na/ y",
++        " a/x\n a/y",
++        "\"quoted\"",
++    ] {
++        let listing = format!("{raw}{ambiguous}\n");
++        assert!(compact_paths(&listing).is_none());
++        assert_eq!(best_paths(&listing), git_paths(&listing));
 +    }
 +}
