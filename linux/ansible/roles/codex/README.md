@@ -181,7 +181,7 @@ standalone Bash commands.
 | Commands | Output change |
 | --- | --- |
 | `rg --files` with optional roots, glob filters, or `--max-depth` | The `best-paths` operation compares the original list, a shared directory prefix and two layouts for consecutive directory groups. The compact layout indents grouped names by one space and keeps singletons in full. It picks the shortest in bytes, subject to the savings thresholds. |
-| `rg -n` with a pattern, optional paths and `-g`, `--glob` or `--iglob` | Groups consecutive matches by filename, preserving line numbers, text and order. Single-quote regexes and paths containing spaces. A single explicit path must be a directory. |
+| `rg -n` with a pattern, optional paths and `-g`, `--glob` or `--iglob` | Compares consecutive filename groups, file headings with full singletons and a shared directory prefix. Keeps line numbers, text and order. Single-quote regexes and paths containing spaces. A single explicit path must be a directory. |
 | `rg -l <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
 | `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
 | `git ls-tree -r --name-only`, `git ls-files`, `git diff --name-only`, and `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. Selected forms accept explicit revisions, paths, or the existing staged and untracked flags. |

@@ -132,8 +132,7 @@ allowlist_key = "rg -n <search-options>"
 allow_head = true
 
 [filters.rg-match-lines.view.operation]
-kind = "group-prefixes"
-pattern = '^(?P<prefix>[^:\t\r\n]+:)[0-9]+:.*$'
+kind = "rg-matches"
 
 [filters.grep-match-lines]
 match_command = '^grep -Rn [A-Za-z0-9_][A-Za-z0-9_-]* [A-Za-z0-9_./:=,+%@][A-Za-z0-9_./:=,+%@-]*$'

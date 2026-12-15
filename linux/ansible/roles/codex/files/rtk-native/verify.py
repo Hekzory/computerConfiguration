@@ -147,6 +147,29 @@ def restore_groups(grouped):
     return bytes(restored)
 
 
+def restore_search(output):
+    title, *lines = output.splitlines(keepends=True)
+    if title.startswith(b"Prefix on every following line: "):
+        prefix = title.removeprefix(b"Prefix on every following line: ").removesuffix(b"\n")
+        return b"".join(prefix + line for line in lines)
+    if title.startswith(b"Shared prefixes,"):
+        return restore_groups(output)
+    assert title == b"File headings apply to the following numbered matches.\n"
+    restored = bytearray()
+    prefix = None
+    for line in lines:
+        path, _, suffix = line.partition(b":")
+        if path.isdigit():
+            assert prefix
+            restored.extend(prefix + line)
+        elif suffix == b"\n":
+            prefix = path + b":"
+        else:
+            prefix = None
+            restored.extend(line)
+    return bytes(restored)
+
+
 def main():
     policy = json.loads((FILES / "rtk-allowlist.json").read_text())
     with tempfile.TemporaryDirectory() as temporary:
@@ -288,13 +311,19 @@ def main():
         second = (ROOT_PATH + b"other.txt:17:another text\n") * 8
         grouped = invoke(search, first + second + first).stdout
         assert grouped.count(b"some file.txt:") == 2 and grouped.count(b"other.txt:") == 1, grouped
-        assert restore_groups(grouped) == first + second + first
+        assert restore_search(grouped) == first + second + first
+        mixed = first + b"other/file:5:\n" + second + first
+        compact = invoke(search, mixed).stdout
+        assert compact.startswith(b"File headings ") and restore_search(compact) == mixed
+        siblings = b"".join(ROOT_PATH + f"item{n}:3:text\n".encode() for n in range(20))
+        compact = invoke(search, siblings).stdout
+        assert compact.startswith(b"Prefix on ") and restore_search(compact) == siblings
         for bad in (b"unrecognized\n", b"a:b:1:ambiguous\n", b"no newline", b"bad:\xff\n"):
             assert invoke(search, first + bad).stdout == first + bad
-        assert restore_groups(invoke(["rg", "-n", "-i", "text", "-m3"], first).stdout) == first
+        assert restore_search(invoke(["rg", "-n", "-i", "text", "-m3"], first).stdout) == first
         # This grouping saves more than 64 bytes, but only 8% of the input.
         marginal = (b"abcdefghij:5:" + b"x" * 72 + b"\n") * 16
-        assert restore_groups(invoke(search, marginal).stdout) == marginal
+        assert restore_search(invoke(search, marginal).stdout) == marginal
         assert invoke(["rg", "-ni", "text"], marginal).stdout == marginal
         grep = ["git", "grep", "-in", "-E", "word", "HEAD", "--", "project"]
         assert restore_groups(invoke(grep, GREP).stdout) == GREP
@@ -328,7 +357,7 @@ def main():
             return result
 
         limited = shell(updated)
-        assert (limited.returncode, limited.stderr, restore_groups(limited.stdout)) == (0, b"", expected)
+        assert (limited.returncode, limited.stderr, restore_search(limited.stdout)) == (0, b"", expected)
         assert shell(updated, "7").returncode == 0
         failed = shell("set -o pipefail; " + updated, "7")
         assert (failed.returncode, failed.stdout) == (7, expected)
@@ -352,7 +381,7 @@ def main():
                 heading = b"Prefix on every following line: " + ROOT_PATH + b"\n"
                 assert result.stdout == heading + expected.replace(ROOT_PATH, b"")
             else:
-                assert restore_groups(result.stdout) == expected
+                assert restore_search(result.stdout) == expected
             failed = shell("set -o pipefail; " + limited, "7")
             assert (failed.returncode, failed.stdout) == (7, expected)
             warning = shell(limited, warning=b"diagnostic\n")
