@@ -127,6 +127,7 @@ codex_corporate_mcp_policy:
       tool_timeout_sec: 60
       enabled_tools:
         - messenger-get-chat-info
+        - messenger-get-file
         - messenger-list-chats
         - messenger-list-messages
         - messenger-resolve-message-url
@@ -187,7 +188,6 @@ codex_corporate_mcp_policy:
         - messenger-delete-folder
         - messenger-draft-message
         - messenger-get-current-user
-        - messenger-get-file
         - messenger-get-message-reactions
         - messenger-invalidate-session
         - messenger-join-chat
@@ -201,6 +201,8 @@ codex_corporate_mcp_policy:
       tools:
         messenger-get-chat-info:
           approval_mode: approve
+        messenger-get-file:
+          approval_mode: prompt
         messenger-list-chats:
           approval_mode: auto
         messenger-list-messages:
