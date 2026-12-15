@@ -1,0 +1,9 @@
+# Managed by computerConfiguration for Git in Codex.
+Include ~/.ssh/config
+{# Arch's /etc/ssh/ssh_config includes these files in glob order. Each
+   Include restores the previous Host scope when OpenSSH returns from it. #}
+{% for path in codex_ssh_dropins.results | map(attribute='item') | sort(case_sensitive=true) %}
+
+Host *
+{{ lookup('ansible.builtin.file', path, rstrip=false) }}
+{% endfor %}

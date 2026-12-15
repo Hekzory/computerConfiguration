@@ -182,6 +182,31 @@
   loop:
     - "{{ user_home }}/.codex"
     - "{{ user_home }}/.codex/rules"
+    - "{{ user_home }}/.config/codex"
+
+# Inlining skips OpenSSH's ownership check. Check the targets on the host first.
+- name: Codex - verify SSH client drop-ins before copying them
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: "{{ query('ansible.builtin.fileglob', '/etc/ssh/ssh_config.d/*.conf') }}"
+  register: codex_ssh_dropins
+  failed_when: >-
+    not codex_ssh_dropins.stat.isreg or codex_ssh_dropins.stat.uid != 0 or
+    codex_ssh_dropins.stat.wgrp or codex_ssh_dropins.stat.woth
+
+# Root-owned SSH includes appear to belong to nobody in the Codex user namespace.
+- name: Codex - snapshot SSH client defaults for Git
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: "{{ user_home }}/.config/codex/ssh_config"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+  diff: false
 
 - name: Codex - deploy selected global command approvals
   ansible.builtin.copy:
