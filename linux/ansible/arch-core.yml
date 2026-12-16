@@ -136,6 +136,7 @@
     # performance flip on laptops; stability-motivated ones (NVMe APST, NVMe
     # runtime PM) stay on for every machine.
     - name: Detect battery (laptop heuristic)
+      tags: [codex]
       ansible.builtin.find:
         paths: /sys/class/power_supply
         patterns: 'BAT*'
@@ -144,6 +145,7 @@
       changed_when: false
       check_mode: false
     - name: Set is_laptop fact
+      tags: [codex]
       ansible.builtin.set_fact:
         # | bool so an -e is_laptop=false override (a string) isn't treated as truthy
         is_laptop: "{{ (is_laptop | default((battery_scan.matched | int) > 0)) | bool }}"
@@ -153,11 +155,13 @@
     # Headless boxes keep the hardware watchdog: it's the only thing that reboots
     # them when the kernel wedges (o-srv hung deaf for 4h on 2026-07-30).
     - name: Detect display manager (headless heuristic)
+      tags: [codex]
       ansible.builtin.stat:
         path: /etc/systemd/system/display-manager.service
       register: display_manager_scan
       check_mode: false
     - name: Set is_headless fact
+      tags: [codex]
       ansible.builtin.set_fact:
         # | bool so an -e is_headless=false override (a string) isn't treated as truthy
         is_headless: "{{ (is_headless | default(not display_manager_scan.stat.exists)) | bool }}"
