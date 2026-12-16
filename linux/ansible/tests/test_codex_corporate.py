@@ -6,9 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
+import tomllib
 import unittest
 
+from jinja2 import Environment
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,12 +84,37 @@ class Corporate(unittest.TestCase):
             mode = 'approve' if name == 'docs-vk-team' else 'auto'
             expected_policy = {tool: {'approval_mode': mode} for tool in expected[name]}
             if name == 'vkworkspace-assistant':
+                self.assertNotIn('http_headers_helper', server)
                 for tool in ('messenger-get-chat-info', 'messenger-search-entities', 'messenger-search-messages'):
                     expected_policy[tool] = {'approval_mode': 'approve'}
                 for tool in ('messenger-get-file', 'messenger-send-message'):
                     expected_policy[tool] = {'approval_mode': 'prompt'}
             self.assertEqual(server['tools'], expected_policy)
             self.assertFalse(set(server['disabled_tools']) & expected[name])
+
+    def test_workspace_upgrade_removes_only_the_legacy_binding(self):
+        tasks = yaml.safe_load((ROLE / 'tasks/main.yml').read_text())
+        argv = next(task['ansible.builtin.command']['argv'] for task in tasks
+                    if 'codex_corporate_mcp_policy' in task.get('ansible.builtin.command', {}).get('argv', ''))
+        env = Environment()
+        env.filters['to_json'] = json.dumps
+        render = env.compile_expression(argv.strip()[2:-2])
+        policy = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())['codex_corporate_mcp_policy']
+        path = self.home / '.codex/config.toml'
+        path.parent.mkdir()
+        original = ('[mcp_servers.vkworkspace-assistant]\nhttp_headers_helper = "workspace-headers.py"\n'
+                    'enabled = false\n[mcp_servers.other]\nhttp_headers_helper = "keep"\n')
+        path.write_text(original)
+        for check, expected in [(True, 'updated'), (False, 'updated'), (False, 'unchanged')]:
+            args = render(user_home=str(self.home), codex_corporate_mcp_policy=policy, ansible_check_mode=check)
+            command = [sys.executable, str(ROOT / 'roles/codex/files/configure-user.py'), *args[2:]]
+            self.assertEqual(subprocess.check_output(command, text=True).strip(), expected)
+            if check:
+                self.assertEqual(path.read_text(), original)
+        servers = tomllib.loads(path.read_text())['mcp_servers']
+        self.assertNotIn('http_headers_helper', servers['vkworkspace-assistant'])
+        self.assertFalse(servers['vkworkspace-assistant']['enabled'])
+        self.assertEqual(servers['other']['http_headers_helper'], 'keep')
 
     def test_hook_merge_check_mode_idempotence_and_symlink(self):
         module = load('configure-hooks')
@@ -109,24 +135,6 @@ class Corporate(unittest.TestCase):
         link.symlink_to(path)
         with self.assertRaises(ValueError):
             module.configure(link, self.home)
-
-    def test_oauth_cache_is_read_only_and_optional(self):
-        module = load('workspace-headers')
-        self.assertEqual(module.headers(self.home), {})
-        (self.home / '.claude').mkdir()
-        (self.home / '.claude.json').write_text(json.dumps({'mcpServers': {
-            'vkworkspace-assistant': {'url': 'https://assistant.example/mcp/'}}}))
-        path = self.home / '.claude/.credentials.json'
-        cache = {'mcpOAuth': {'entry': {'serverName': 'vkworkspace-assistant',
-            'serverUrl': 'https://assistant.example/mcp/', 'accessToken': 'synthetic-token',
-            'refreshToken': 'never-read-or-copy', 'expiresAt': (time.time() + 1000) * 1000}}}
-        path.write_text(json.dumps(cache))
-        original = path.read_bytes()
-        self.assertEqual(module.headers(self.home), {'Authorization': 'Bearer synthetic-token'})
-        self.assertEqual(path.read_bytes(), original)
-        cache['mcpOAuth']['entry']['expiresAt'] = 0
-        path.write_text(json.dumps(cache))
-        self.assertEqual(module.headers(self.home), {})
 
     def test_session_context_only_matches_corporate_origin(self):
         module = load('work-context')

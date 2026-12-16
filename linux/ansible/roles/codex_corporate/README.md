@@ -50,9 +50,8 @@ Provide these private inputs on each target before running the role:
   private `~/.config/confluence.token` (mode `0600`). This role configures that
   runtime, not npm package versions or credential issuance.
 
-Workspace's header helper reuses only a still-valid matching Claude access token
-when present; it does not copy or refresh OAuth state. With no usable cache it
-returns `{}` and lets Codex use native authentication. `docs-vk-team` keeps its
+Workspace uses native Codex OAuth. Sign in to `vkworkspace-assistant` in
+the MCP settings of the Codex client you use. `docs-vk-team` keeps its
 existing transport. VPN/access requirements remain external prerequisites.
 
 Private project conventions, externally supplied skills, work briefs, tokens, npm modules and OAuth state are not
