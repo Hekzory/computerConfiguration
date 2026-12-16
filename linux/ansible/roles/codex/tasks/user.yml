@@ -15,6 +15,15 @@
     creates: "{{ item }}"
   loop: "{{ codex_user_writable_cache_dirs }}"
 
+- name: Codex - check for installed graphical sessions even without a display manager
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/share/wayland-sessions
+    - /usr/share/xsessions
+  register: codex_session_dirs
+  when: not (is_wsl | default(false) | bool)
+
 - name: Codex - merge narrowly owned user policy
   become: true
   become_user: "{{ the_user }}"
@@ -25,7 +34,7 @@
           '--config', user_home + '/.codex/config.toml',
           '--updates-json', codex_user_config_updates | to_json,
           '--remove-json', codex_user_config_remove | to_json,
-          '--disabled-skills-json', codex_user_disabled_skills | to_json]
+          '--disabled-skills-json', codex_effective_disabled_skills | to_json]
          + (['--add-writable-roots-json', codex_user_writable_cache_dirs | to_json] if
               (not ansible_check_mode or codex_user_editor.stat.checksum | default('') ==
                 (lookup('ansible.builtin.file', role_path + '/files/configure-user.py', rstrip=false) | hash('sha1')))
