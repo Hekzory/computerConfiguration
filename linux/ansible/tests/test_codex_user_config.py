@@ -8,6 +8,10 @@ import tempfile
 import tomllib
 import unittest
 
+from jinja2 import StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT / 'roles/codex/files'
 sys.path.insert(0, str(FILES))
@@ -83,6 +87,39 @@ generate_memories = false
         self.assertEqual(self.path.read_text(), original.replace('gpt-6.1-sol', 'gpt-6.2-sol')
                          .replace('gpt-6-astra', 'gpt-6.2-astra'))
         self.assertFalse(MODULE.configure(self.path, {}))
+
+    def test_visualize_policy_by_machine(self):
+        defaults = yaml.safe_load((FILES.parent / 'defaults/main.yml').read_text())
+        desktop = yaml.safe_load((ROOT / 'arch-desktop.yml').read_text())[0]
+        self.assertEqual(yaml.safe_load((ROOT / 'arch-home.yml').read_text())[0]['import_playbook'],
+                         'arch-desktop.yml')
+        self.assertEqual(desktop['import_playbook'], 'arch-core.yml')
+        core = yaml.safe_load((ROOT / 'arch-core.yml').read_text())[0]
+        for task in core['tasks']:
+            if (task.get('register') in ('battery_scan', 'display_manager_scan') or
+                    {'is_laptop', 'is_headless'} & task.get('ansible.builtin.set_fact', {}).keys()):
+                self.assertIn('codex', task['tags'])
+
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.filters['bool'] = lambda value: str(value).lower() == 'true'
+        policy = env.from_string(defaults['codex_effective_disabled_skills'])
+        baseline = defaults['codex_user_disabled_skills']
+        self.assertNotIn('visualize:visualize', baseline)
+        server = dict(is_headless=True, is_laptop=False, is_wsl=False)
+        for label, facts, sessions, expected in [
+            ('unknown', {}, [], False),
+            ('WSL with WSLg', {'is_wsl': True}, [], True),
+            ('server', server, [False, False], True),
+            ('display manager', dict(server, is_headless='false'), [False, False], False),
+            ('laptop', dict(server, is_laptop='true'), [False, False], False),
+            ('Wayland', server, [True, False], False),
+            ('X11', server, [False, True], False),
+            ('fresh desktop or home', {**server, **desktop['vars']}, [False, False], False),
+        ]:
+            with self.subTest(label=label):
+                scan = {'results': [{'stat': {'exists': found}} for found in sessions]}
+                names = policy.render(**facts, codex_session_dirs=scan, codex_user_disabled_skills=baseline)
+                self.assertEqual(names, baseline + (['visualize:visualize'] if expected else []))
 
     def test_named_skill_disables_preserve_other_rules_and_win_over_paths(self):
         self.path.write_text(self.original + '''

@@ -1,5 +1,8 @@
 - name: Include arch-core.yml
   import_playbook: arch-core.yml
+  vars:
+    # Core runs before a fresh desktop has a display manager or sessions.
+    codex_desktop_setup: true
 
 - name: Arch-desktop.yml - desktop setup for arch
   hosts: arch
