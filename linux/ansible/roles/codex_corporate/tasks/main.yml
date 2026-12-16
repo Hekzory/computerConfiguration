@@ -84,7 +84,6 @@
     mode: '0600'
   loop:
     - {src: confluence.py, dest: .codex/mcp/confluence.py}
-    - {src: workspace-headers.py, dest: .codex/mcp/workspace-headers.py}
     - {src: mcc-guard.py, dest: .codex/hooks/mcc-guard.py}
     - {src: configure-hooks.py, dest: .codex/corporate/configure-hooks.py}
     - {src: docs-researcher.toml, dest: .codex/agents/docs-researcher.toml}
@@ -211,7 +210,8 @@
     argv: >-
       {{ ['/usr/bin/python3', '/etc/codex/configure-user.py',
           '--config', user_home + '/.codex/config.toml',
-          '--updates-json', codex_corporate_mcp_policy | to_json]
+          '--updates-json', codex_corporate_mcp_policy | to_json,
+          '--remove-json', [['mcp_servers', 'vkworkspace-assistant', 'http_headers_helper']] | to_json]
          + (['--check'] if ansible_check_mode else []) }}
   register: codex_corporate_mcp_result
   changed_when: codex_corporate_mcp_result.stdout == 'updated'
@@ -219,6 +219,11 @@
   check_mode: false
   diff: false
   no_log: true
+
+- name: Codex corporate - remove the obsolete Workspace header helper
+  ansible.builtin.file:
+    path: "{{ user_home }}/.codex/mcp/workspace-headers.py"
+    state: absent
 
 - name: Codex corporate - add selected handlers while preserving other user hooks
   become: true
