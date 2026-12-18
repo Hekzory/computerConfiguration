@@ -332,16 +332,18 @@ session. The role preserves late search, summary, theme, memory and trust choice
 The default updates enable `features.analytics_plan_history` for the Plan tab
 in `/analytics`. Telemetry and the private metrics exporter are configured
 independently.
-The default updates disable ambient suggestions, the Work Pets, Pages, bundled
-LaTeX and Code Review plugins, and the Hotline, Pets, Pages and Safety Settings
-apps. The Codex App Tools server also excludes voice-call termination, chat
+The defaults disable ambient suggestions and the Work Pets, Pages, Writing Style,
+bundled LaTeX and Code Review plugins. They also disable the Hotline, Pets, Pages,
+Writing Style and Safety Settings apps.
+The Codex App Tools server also excludes voice-call termination, chat
 sharing and its two LaTeX tools while retaining the other app tools.
 The server is disabled by default so standalone CLI sessions do not start it
 without `CODEX_APP_TOOLS_PIPE_PATH`. The desktop app supplies a session override
 to enable the server when its app-tools pipe is available.
-`codex_user_disabled_skills` also disables the three `work-pets:*` and four
-`pages:*` skills by name, independent of cached plugin versions. Other skill
-rules are preserved; the managed name rules follow existing path overrides.
+`codex_user_disabled_skills` also disables the three `work-pets:*` skills, the four
+`pages:*` skills and `write-like-me:write-like-me` by name, independent of cached
+plugin versions. The role preserves other skill rules and places the managed
+name rules after existing path overrides.
 Override the policy variables to change these selections.
 
 ## Metrics
