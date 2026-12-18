@@ -15,6 +15,8 @@ codex_user_config_updates:
       enabled: false
     pages@openai-curated-remote:
       enabled: false
+    write-like-me@openai-curated-remote:
+      enabled: false
     latex@openai-bundled:
       enabled: false
     code-review@openai-bundled:
@@ -41,6 +43,8 @@ codex_user_config_updates:
       enabled: false
     connector_openai_pages:
       enabled: false
+    connector_openai_write_like_me:
+      enabled: false
 # WSL includes WSLg. On native Linux leave unknown machines and GUI hosts alone.
 codex_effective_disabled_skills: >-
   {{ codex_user_disabled_skills + (['visualize:visualize'] if
@@ -58,6 +62,7 @@ codex_user_disabled_skills:
   - pages:manage-schedules
   - pages:organize-space
   - pages:write-page
+  - write-like-me:write-like-me
 codex_user_config_remove: []
 codex_user_writable_cache_dirs:
   - "{{ user_home }}/.cache/go-build"
