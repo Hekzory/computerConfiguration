@@ -9,7 +9,7 @@
 +        /// Run HEAD -n LINES after the command. Pass HEAD before the command argv.
 +        #[arg(long, value_name = "LINES")]
 +        head: Option<std::num::NonZeroU64>,
-+        /// Permit only a static sed -n range after nl -ba.
++        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
 +        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
@@ -24,7 +24,7 @@
 +        /// Require an explicit post-head view.
 +        #[arg(long)]
 +        head: bool,
-+        /// Permit only a static sed -n range after nl -ba.
++        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -330,7 +330,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,740 @@
+@@ -0,0 +1,742 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -519,17 +519,19 @@
 +    }
 +
 +    fn matches_arguments(&self, argv: &[OsString], head: bool, sed: bool) -> bool {
-+        if sed && !(self.allow_sed && self.allowlist_key.as_deref() == Some("nl -ba <file>")) {
++        let key = self.allowlist_key.as_deref();
++        if sed && !(self.allow_sed && matches!(key, Some("nl -ba <file>" | "cat -n <file>"))) {
 +            return false;
 +        }
 +        if head
 +            && !(self.allow_head
 +                && matches!(
-+                    self.allowlist_key.as_deref(),
++                    key,
 +                    Some(
 +                        "rg -n <search-options>"
 +                            | "git grep <numbered-search>"
 +                            | "nl -ba <file>"
++                            | "cat -n <file>"
 +                            | "rg --files <directory>"
 +                            | "rg --files <file-options>"
 +                    )
@@ -537,7 +539,7 @@
 +        {
 +            return false;
 +        }
-+        if let Some(key) = &self.allowlist_key
++        if let Some(key) = key
 +            && !arguments::valid(key, argv)
 +        {
 +            return false;
@@ -678,7 +680,7 @@
 +        {
 +            return None;
 +        }
-+        // Strip only the padding supplied by nl. Keep its tab and all source bytes.
++        // Strip only the padding supplied by nl or cat. Keep its tab and all source bytes.
 +        out.push_str(&line[field.len() - digits.len()..]);
 +    }
 +    Some(out)
@@ -1073,7 +1075,7 @@
 +mod tests;
 --- /dev/null
 +++ b/src/core/conservative_view/arguments.rs
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,212 @@
 +//! Validate argv boundaries that cannot be recovered from match_command's display string.
 +use regex::Regex;
 +use std::ffi::OsString;
@@ -1085,7 +1087,7 @@
 +    let prefix = key.split(' ').next().unwrap_or_default();
 +    if !matches!(
 +        prefix,
-+        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "nl" | "go" | "journalctl"
++        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "nl" | "cat" | "go" | "journalctl"
 +    ) {
 +        return true;
 +    }
@@ -1106,6 +1108,9 @@
 +        "git grep <numbered-search>" => git_grep(&args).is_some(),
 +        "nl -ba <file>" => {
 +            matches!(args.as_slice(), ["-ba", path] if literal(path) && Path::new(path).is_file())
++        }
++        "cat -n <file>" => {
++            matches!(args.as_slice(), ["-n", path] if literal(path) && Path::new(path).is_file())
 +        }
 +        "journalctl <tail-options>" => journal(&args),
 +        "journalctl --no-pager -n <number>" => {

@@ -347,3 +347,14 @@ allow_sed = true
 
 [filters.numbered-file.view.operation]
 kind = "unpad-line-numbers"
+
+[filters.numbered-cat]
+match_command = '^cat -n .+$'
+
+[filters.numbered-cat.view]
+allowlist_key = "cat -n <file>"
+allow_head = true
+allow_sed = true
+
+[filters.numbered-cat.view.operation]
+kind = "unpad-line-numbers"
