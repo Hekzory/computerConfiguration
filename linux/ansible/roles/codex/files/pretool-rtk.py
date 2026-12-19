@@ -8,10 +8,10 @@ import sys
 ALLOWLIST = os.path.join(os.path.dirname(__file__), "rtk-allowlist.json")
 SEARCH = "rg -n <search-options>"
 GIT_GREP = "git grep <numbered-search>"
-NUMBERED_FILE = "nl -ba <file>"
+NUMBERED_FILES = {"nl -ba <file>", "cat -n <file>"}
 PIPE_KEYS = {
-    "head": {SEARCH, GIT_GREP, "rg --files <directory>", "rg --files <file-options>", NUMBERED_FILE},
-    "sed": {NUMBERED_FILE},
+    "head": {SEARCH, GIT_GREP, "rg --files <directory>", "rg --files <file-options>", *NUMBERED_FILES},
+    "sed": NUMBERED_FILES,
 }
 SED = re.compile(r"sed -n '([1-9][0-9]{0,18}),([1-9][0-9]{0,18})p'")
 HEAD = re.compile(r"head(?: (?:-n ?|-|--lines[= ])([1-9][0-9]{0,18}))?")
@@ -151,8 +151,8 @@ def matches_allowlist_key(argv, key, cwd):
         return matches_rg_search(argv, cwd)
     if key == GIT_GREP:
         return matches_git_grep(argv)
-    if key == NUMBERED_FILE:
-        return (len(argv) == 3 and argv[:2] == ["nl", "-ba"] and literal(argv[2])
+    if key in NUMBERED_FILES:
+        return (len(argv) == 3 and argv[:2] == key.split()[:2] and literal(argv[2])
                 and os.path.isfile(os.path.join(cwd, argv[2])))
     if argv[:2] in (["gh", "api"], ["glab", "api"]) and len(argv) > 2 and argv[2].lower() == "graphql":
         return False
@@ -238,12 +238,13 @@ def main():
         # Split only a final, static selector. Earlier quoted pipes stay literal.
         left, _, right = command.rpartition("|")
         command = left.rstrip(" ")
-        if not command.startswith(("rg ", "git grep ", "nl -ba ")) or not SIMPLE_COMMAND.fullmatch(command):
+        numbered = command.startswith(("nl -ba ", "cat -n "))
+        if not (numbered or command.startswith(("rg ", "git grep "))) or not SIMPLE_COMMAND.fullmatch(command):
             return
         right = right.lstrip(" ")
         if head := HEAD.fullmatch(right):
             pipeline = ("head", head[1] or "10")
-        elif command.startswith("nl -ba ") and (sed := SED.fullmatch(right)) and int(sed[1]) <= int(sed[2]):
+        elif numbered and (sed := SED.fullmatch(right)) and int(sed[1]) <= int(sed[2]):
             pipeline = ("sed", f"{sed[1]},{sed[2]}p")
         else:
             return
