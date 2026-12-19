@@ -191,7 +191,7 @@ standalone Bash commands.
 | --- | --- |
 | `rg --files` with optional roots, glob filters, or `--max-depth` | The `best-paths` operation compares the original list, a shared directory prefix and two layouts for consecutive directory groups. The compact layout indents grouped names by one space and keeps singletons in full. It picks the shortest in bytes, subject to the savings thresholds. |
 | `rg -n` with a pattern, optional paths and `-g`, `--glob` or `--iglob` | Compares consecutive filename groups, file headings with full singletons and a shared directory prefix. Keeps line numbers, text and order. Single-quote regexes and paths containing spaces. A single explicit path must be a directory. |
-| `nl -ba <file>` | Removes only the six-column number field's left padding. Preserves its tab, original source indentation and empty lines. |
+| `nl -ba <file>` or `cat -n <file>` on one regular file | Removes only the six-column number field's left padding. Preserves its tab, original source indentation and empty lines. |
 | `rg -l <pattern> <directory>`, `grep -Rn <word> <directory>`, `find <directory> -type f` with optional `-maxdepth` or `-name` | Prints the shared directory prefix once. The search forms take one existing directory. |
 | `gh run view <number> --log` or `--log-failed` | Prints repeated job and step prefixes once per consecutive group. |
 | `git ls-tree -r --name-only`, `git ls-files`, `git diff --name-only`, and `git show --format= --name-only HEAD` | Groups consecutive paths by directory in their original order. Selected forms accept explicit revisions, paths, or the existing staged and untracked flags. |
@@ -212,8 +212,8 @@ must save at least 64 bytes and 5% of the input. The status rule waives the
 percentage threshold.
 Use `RTK_DISABLED=1` for native output, including when you need full URLs or
 unmodified filenames for downstream processing. Numbered searches with `rg` or `git grep`,
-`rg --files` and `nl -ba` support one trailing `head` with an optional positive
-literal line count. Only `nl -ba` also accepts one static, positive, ordered
+`rg --files`, `nl -ba` and `cat -n` support one trailing `head` with an optional positive
+literal line count. Both `nl -ba` and `cat -n` also accept one static, positive, ordered
 range such as `nl -ba file.py | sed -n '120,240p'`. The corresponding views
 opt in with `allow_head` and `allow_sed`. Bash selects the original rows
 before RTK formats them and respects `pipefail`. Other pipelines, shell
