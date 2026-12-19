@@ -48,6 +48,7 @@ EXAMPLES = {
     "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
     "git grep <numbered-search>": "git grep -nE 'word|term' HEAD -- project",
     "nl -ba <file>": "nl -ba 'source file'",
+    "cat -n <file>": "cat -n 'source file'",
     "git ls-files -- <directory>...": "git ls-files -- project/components/generated docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD project/components/generated docs",
@@ -81,6 +82,9 @@ from pathlib import Path
 import signal
 import sys
 Path(os.environ["RTK_TEST_CALLS"]).open("ab").write(b"x")
+if "RTK_TEST_ARGV" in os.environ:
+    import json
+    assert sys.argv[1:] == json.loads(os.environ["RTK_TEST_ARGV"])
 sys.stdout.buffer.write(Path(os.environ["RTK_TEST_OUT"]).read_bytes())
 sys.stdout.buffer.flush()
 sys.stderr.buffer.write(Path(os.environ["RTK_TEST_ERR"]).read_bytes())
@@ -97,7 +101,7 @@ sys.exit(int(os.environ["RTK_TEST_STATUS"]))
 
 def payload(argv):
     program, *args = argv
-    if program == "nl":
+    if program in ("nl", "cat"):
         return NUMBERED
     if argv[:2] == ["git", "grep"]:
         return GREP
@@ -253,6 +257,8 @@ def main():
             ["git", "grep", "-n", "--textconv", "word"], ["git", "grep", "-i", "word"],
             ["git", "grep", "-n", "word", "--open-files-in-pager"], ["git", "grep", "-n word"],
             ["nl", "-ba", "project"], ["nl", "-ba", "-"], ["nl", "-ba", "source", "file"],
+            ["cat", "-n", "project"], ["cat", "-n", "-"], ["cat", "-n", "source", "file"],
+            ["cat", "-n", "missing"], ["cat", "-n source file"], ["cat", "-n", "--help"],
             ["go", "test", "-race ./..."],
         ):
             check_gate(argv, None)
@@ -271,6 +277,51 @@ def main():
         gain = json.loads(run("gain", "--all", "--format", "json").stdout)["summary"]
         assert gain["total_commands"] == len(policy) and gain["total_saved"] > 0, gain
         assert calls.stat().st_size == len(policy), "some commands ran more than once"
+
+        # Only the manual flag can select timestamp grouping or accept a BOM.
+        marked = GH_LOG.replace(b"\t2026", b"\t\xef\xbb\xbf2026", 1)
+        assert invoke(["gh", "run", "view", "123", "--log"], marked).stdout == marked
+        path = f"{tools}:{env['PATH']}"
+        log_args = ["gh", "run", "view", "123", "-R", "org/project", "--log-failed"]
+
+        def actions(argv, status="0", warning=b"", **extra):
+            stdout.write_bytes(marked)
+            stderr.write_bytes(warning)
+            before = calls.stat().st_size
+            result = run("view", "--actions-log", "--", *argv, PATH=path,
+                         RTK_TEST_ARGV=json.dumps(argv[1:]), RTK_TEST_STATUS=status, **extra)
+            assert calls.stat().st_size == before + 1
+            return result
+
+        for argv in (
+            log_args,
+            ["gh", "run", "view", "--job", "42", "--log"],
+            ["gh", "run", "view", "123", "--repo", "org/project", "--job", "42", "--log"],
+        ):
+            check_gate(argv, None)
+            result = actions(argv)
+            assert (result.returncode, result.stderr) == (0, b""), result
+            assert b"04:05:" in result.stdout and restore_groups(result.stdout) == marked
+        for disabled in ("RTK_DISABLED", "RTK_NO_TOML"):
+            assert actions(log_args, **{disabled: "1"}).stdout == marked
+        failed = actions(log_args, "8")
+        assert (failed.returncode, failed.stdout) == (8, marked)
+        warning = actions(log_args, warning=b"diagnostic\n")
+        assert (warning.stdout, warning.stderr) == (marked, b"diagnostic\n")
+        before = calls.stat().st_size
+        for args in (
+            ["git", "run", "view", "123", "--log"], ["gh", "run", "rerun", "123", "--log"],
+            ["gh", "run", "view", "--log"], ["gh", "run", "view", "0", "--log"],
+            [*log_args, "--web"], [*log_args[:-1], "--json", "jobs", "--log"],
+            [*log_args[:-1], "--repo", "a/b", "--log"], [*log_args[:-1], "--job", "-1", "--log"],
+            [*log_args[:-1], "--job 42", "--log"], [*log_args[:5], "x/y/z", "--log"],
+        ):
+            result = run("view", "--actions-log", "--", *args, PATH=path, RTK_TEST_STATUS="0")
+            assert result.returncode != 0 and not result.stdout, args
+        for options in (["--head", "2"], ["--sed", "1,2p"], ["--pipefail=true"]):
+            assert run("view", "--actions-log", *options, "--", *log_args, PATH=path).returncode == 2
+        assert calls.stat().st_size == before, "invalid Actions view launched a child"
+
         for argv, key in (
             (["rg", "-n", "word", "project"], "rg -n <search-options>"),
             (["rg", "-in", "--hidden", "-g*.py", "word", "-M120", "project"], "rg -n <search-options>"),
@@ -329,11 +380,11 @@ def main():
         assert restore_groups(invoke(grep, GREP).stdout) == GREP
         for bad in (b"other:file:2:match\n", b"HEAD:a:b:1:ambiguous\n", b"HEAD:x-5-context\n"):
             assert invoke(grep, GREP + bad).stdout == GREP + bad
-        nl = ["nl", "-ba", "source file"]
-        unpadded = invoke(nl, NUMBERED).stdout
-        assert unpadded == b"".join(line.lstrip(b" ") for line in NUMBERED.splitlines(keepends=True))
-        for bad in (b"     2 missing tab\n", b"     0\ttext\n", b"1\ttext\n", b"     1\tno newline"):
-            assert invoke(nl, NUMBERED + bad).stdout == NUMBERED + bad
+        for numbered in (["nl", "-ba", "source file"], ["cat", "-n", "source file"]):
+            unpadded = invoke(numbered, NUMBERED).stdout
+            assert unpadded == b"".join(line.lstrip(b" ") for line in NUMBERED.splitlines(keepends=True))
+            for bad in (b"     2 missing tab\n", b"     0\ttext\n", b"1\ttext\n", b"     1\tno newline"):
+                assert invoke(numbered, NUMBERED + bad).stdout == NUMBERED + bad
 
         # Execute the actual Bash rewrite with a fixture rg and the system
         # head. The count applies to raw matches, never to RTK headings.
@@ -368,7 +419,7 @@ def main():
         assert (failed.returncode, failed.stdout) == (7, expected)
         warning = shell(updated, warning=b"diagnostic\n")
         assert (warning.stdout, warning.stderr) == (expected, b"diagnostic\n")
-        assert shell("head() { cat; }; " + updated).stdout == first + second
+        assert shell("head() { /usr/bin/cat; }; " + updated).stdout == first + second
 
         for command, raw in (
             ("rg -ni -m3 'text' project", first + second),
@@ -394,24 +445,26 @@ def main():
 
         stdout.write_bytes(NUMBERED)
         rows = NUMBERED.splitlines(keepends=True)
-        for selector, selected in (("head -n 25", rows[:25]), ("sed -n '7,38p'", rows[6:38])):
-            updated = rewrite(f"nl -ba 'source file' | {selector}")
-            assert updated
-            raw = b"".join(selected)
-            compact = b"".join(row.lstrip(b" ") for row in selected)
-            result = shell(updated)
-            assert (result.returncode, result.stdout, result.stderr) == (0, compact, b"")
-            assert shell("export RTK_DISABLED=1; " + updated).stdout == raw
-            assert shell(selector.split()[0] + "() { cat; }; " + updated).stdout == NUMBERED
-            failed = shell("set -o pipefail; " + updated, "7")
-            assert (failed.returncode, failed.stdout) == (7, raw)
-            assert shell(updated, "7").returncode == 0
-            warning = shell(updated, warning=b"diagnostic\n")
-            assert (warning.stdout, warning.stderr) == (raw, b"diagnostic\n")
+        for numbered in ("nl -ba", "cat -n"):
+            for selector, selected in (("head -n 25", rows[:25]), ("sed -n '7,38p'", rows[6:38])):
+                updated = rewrite(f"{numbered} 'source file' | {selector}")
+                assert updated
+                raw = b"".join(selected)
+                compact = b"".join(row.lstrip(b" ") for row in selected)
+                result = shell(updated)
+                assert (result.returncode, result.stdout, result.stderr) == (0, compact, b"")
+                assert shell("export RTK_DISABLED=1; " + updated).stdout == raw
+                assert shell(selector.split()[0] + "() { /usr/bin/cat; }; " + updated).stdout == NUMBERED
+                failed = shell("set -o pipefail; " + updated, "7")
+                assert (failed.returncode, failed.stdout) == (7, raw)
+                assert shell(updated, "7").returncode == 0
+                warning = shell(updated, warning=b"diagnostic\n")
+                assert (warning.stdout, warning.stderr) == (raw, b"diagnostic\n")
         # A quoted pipe and shell syntax in a filename stay in a single argument.
         unusual = "a | $(touch unexpected)"
         (root / unusual).touch()
-        assert shell(rewrite(f"nl -ba '{unusual}' | sed -n '2,2p'")).stdout == rows[1]
+        for numbered in ("nl -ba", "cat -n"):
+            assert shell(rewrite(f"{numbered} '{unusual}' | sed -n '2,2p'")).stdout == rows[1]
 
         # Merged output must retain the kernel's write order. For separate
         # pipes, a diagnostic must release the pending stdout before exit.

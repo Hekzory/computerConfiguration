@@ -1,12 +1,15 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -824,0 +825,14 @@
+@@ -824,0 +825,17 @@
 +    /// Execute an exact command with a conservative output view
 +    View {
++        /// Group GitHub Actions logs for display only. Pass gh run view after --.
++        #[arg(long, conflicts_with_all = ["head", "sed", "pipefail"])]
++        actions_log: bool,
 +        /// Run HEAD -n LINES after the command. Pass HEAD before the command argv.
 +        #[arg(long, value_name = "LINES")]
 +        head: Option<std::num::NonZeroU64>,
-+        /// Permit only a static sed -n range after nl -ba.
++        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
 +        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
@@ -15,26 +18,26 @@
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1284,0 +1299,12 @@
+@@ -1284,0 +1302,12 @@
 +    /// Print the conservative view allowlist key for exact argv, without running it
 +    ViewKey {
 +        /// Require an explicit post-head view.
 +        #[arg(long)]
 +        head: bool,
-+        /// Permit only a static sed -n range after nl -ba.
++        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
 +        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1963,0 +1990,5 @@
+@@ -1963,0 +1993,5 @@
 +    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
 +        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
 +        return core::conservative_view::execute(&argv, Some(view));
 +    }
 +
-@@ -3692,0 +3724,8 @@
+@@ -3692,0 +3727,8 @@
 +            HookCommands::ViewKey { args, head, sed } => {
 +                if let Some(key) = core::conservative_view::key(&args, head, sed.is_some()) {
 +                    println!("{key}");
@@ -43,10 +46,13 @@
 +                    1
 +                }
 +            }
-@@ -3738,0 +3778,4 @@
+@@ -3738,0 +3781,7 @@
 +        }
 +
-+        Commands::View { args, head, sed, pipefail } => {
++        Commands::View { args, actions_log: true, .. } => {
++            core::conservative_view::run_actions_log(&args)?
++        }
++        Commands::View { args, head, sed, pipefail, .. } => {
 +            core::conservative_view::run(&args, head, sed, pipefail)?
 --- a/src/core/constants.rs
 +++ b/src/core/constants.rs
@@ -324,7 +330,7 @@
 +            };
 --- /dev/null
 +++ b/src/core/conservative_view.rs
-@@ -0,0 +1,676 @@
+@@ -0,0 +1,742 @@
 +//! Conservative views selected by an explicit command shape.
 +
 +use anyhow::{Context, Result};
@@ -390,6 +396,7 @@
 +    StripExactLines(Vec<Vec<u8>>),
 +    DirectoryPrefix(usize),
 +    GroupPrefixes(Regex),
++    ActionsLog,
 +    RgMatches,
 +    GitGrep,
 +    UnpadLineNumbers,
@@ -512,17 +519,19 @@
 +    }
 +
 +    fn matches_arguments(&self, argv: &[OsString], head: bool, sed: bool) -> bool {
-+        if sed && !(self.allow_sed && self.allowlist_key.as_deref() == Some("nl -ba <file>")) {
++        let key = self.allowlist_key.as_deref();
++        if sed && !(self.allow_sed && matches!(key, Some("nl -ba <file>" | "cat -n <file>"))) {
 +            return false;
 +        }
 +        if head
 +            && !(self.allow_head
 +                && matches!(
-+                    self.allowlist_key.as_deref(),
++                    key,
 +                    Some(
 +                        "rg -n <search-options>"
 +                            | "git grep <numbered-search>"
 +                            | "nl -ba <file>"
++                            | "cat -n <file>"
 +                            | "rg --files <directory>"
 +                            | "rg --files <file-options>"
 +                    )
@@ -530,7 +539,7 @@
 +        {
 +            return false;
 +        }
-+        if let Some(key) = &self.allowlist_key
++        if let Some(key) = key
 +            && !arguments::valid(key, argv)
 +        {
 +            return false;
@@ -569,6 +578,7 @@
 +            })?
 +            .into_bytes(),
 +            Operation::GroupPaths => git_paths(view_text(raw)?)?.into_bytes(),
++            Operation::ActionsLog => actions_log(raw)?.into_bytes(),
 +            Operation::RgMatches => rg_matches(view_text(raw)?)?.into_bytes(),
 +            Operation::GitGrep => git_grep(view_text(raw)?, argv)?.into_bytes(),
 +            Operation::UnpadLineNumbers => unpad_line_numbers(view_text(raw)?)?.into_bytes(),
@@ -588,12 +598,74 @@
 +
 +fn view_text(raw: &[u8]) -> Option<&str> {
 +    let text = std::str::from_utf8(raw).ok()?;
-+    (text.ends_with('\n')
-+        && !text
-+            .chars()
-+            .any(|c| c.is_control() && c != '\n' && c != '\t')
-+        && !OTHER_CONTROL.is_match(text))
-+    .then_some(text)
++    (text.ends_with('\n') && safe_text(text)).then_some(text)
++}
++
++fn safe_text(text: &str) -> bool {
++    !text
++        .chars()
++        .any(|c| c.is_control() && c != '\n' && c != '\t')
++        && !OTHER_CONTROL.is_match(text)
++}
++
++// Only the explicit CLI flag selects this operation. Existing hooks and
++// trusted overrides keep their original argv and formatting.
++pub fn run_actions_log(argv: &[OsString]) -> Result<i32> {
++    anyhow::ensure!(
++        arguments::actions_log(argv),
++        "expected gh run view with a run or job ID and a final --log or --log-failed"
++    );
++    let view = View {
++        allowlist_key: None,
++        allow_head: false,
++        allow_sed: false,
++        min_savings_percent: default_minimum(),
++        min_savings_bytes: default_bytes(),
++        operation: Operation::ActionsLog,
++    };
++    execute(argv, (!toml_filter::toml_disabled()).then_some(&view))
++}
++
++fn actions_log(raw: &[u8]) -> Option<String> {
++    static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
++        Regex::new(concat!(
++            r"\A([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])",
++            r"T(?:[01][0-9]|2[0-3]):[0-5][0-9]:)[0-5][0-9](?:\.[0-9]{1,9})?Z "
++        ))
++        .unwrap()
++    });
++    let text = std::str::from_utf8(raw).ok()?;
++    if !text.ends_with('\n') {
++        return None;
++    }
++    let mut steps = Vec::new();
++    let mut minutes = Vec::new();
++    let mut previous = "";
++    for line in text.split_inclusive('\n') {
++        let (job, rest) = line.split_once('\t')?;
++        let (step, message) = rest.split_once('\t')?;
++        let prefix = &line[..line.len() - message.len()];
++        // A log segment can start with a BOM immediately before its timestamp.
++        // Validate the remainder normally and retain the BOM in the original row.
++        let without_bom = message.strip_prefix('\u{feff}');
++        let body = without_bom.unwrap_or(message);
++        if job.is_empty() || step.is_empty() || !safe_text(prefix) || !safe_text(body) {
++            return None;
++        }
++        let mut end = prefix.len();
++        if let Some(stamp) = TIMESTAMP.captures(body) {
++            if without_bom.is_none() {
++                end += stamp[1].len();
++            }
++        } else if without_bom.is_some() || prefix != previous {
++            // gh also prefixes blank lines and continuations of a multiline message.
++            return None;
++        }
++        previous = prefix;
++        steps.push((prefix, message));
++        minutes.push(line.split_at(end));
++    }
++    Some(shorter(format_groups(&steps)?, format_groups(&minutes)))
 +}
 +
 +fn unpad_line_numbers(text: &str) -> Option<String> {
@@ -608,7 +680,7 @@
 +        {
 +            return None;
 +        }
-+        // Strip only the padding supplied by nl. Keep its tab and all source bytes.
++        // Strip only the padding supplied by nl or cat. Keep its tab and all source bytes.
 +        out.push_str(&line[field.len() - digits.len()..]);
 +    }
 +    Some(out)
@@ -1003,7 +1075,7 @@
 +mod tests;
 --- /dev/null
 +++ b/src/core/conservative_view/arguments.rs
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,212 @@
 +//! Validate argv boundaries that cannot be recovered from match_command's display string.
 +use regex::Regex;
 +use std::ffi::OsString;
@@ -1015,7 +1087,7 @@
 +    let prefix = key.split(' ').next().unwrap_or_default();
 +    if !matches!(
 +        prefix,
-+        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "nl" | "go" | "journalctl"
++        "rg" | "grep" | "find" | "gh" | "glab" | "git" | "nl" | "cat" | "go" | "journalctl"
 +    ) {
 +        return true;
 +    }
@@ -1036,6 +1108,9 @@
 +        "git grep <numbered-search>" => git_grep(&args).is_some(),
 +        "nl -ba <file>" => {
 +            matches!(args.as_slice(), ["-ba", path] if literal(path) && Path::new(path).is_file())
++        }
++        "cat -n <file>" => {
++            matches!(args.as_slice(), ["-n", path] if literal(path) && Path::new(path).is_file())
 +        }
 +        "journalctl <tail-options>" => journal(&args),
 +        "journalctl --no-pager -n <number>" => {
@@ -1058,6 +1133,35 @@
 +
 +fn positive(value: &str) -> bool {
 +    !value.is_empty() && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit())
++}
++
++// The manual log view must never dispatch a different command or an extra flag.
++pub(super) fn actions_log(argv: &[OsString]) -> bool {
++    static REPO: LazyLock<Regex> =
++        LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\z").unwrap());
++    let Some(args) = argv
++        .iter()
++        .map(|arg| arg.to_str())
++        .collect::<Option<Vec<_>>>()
++    else {
++        return false;
++    };
++    let ["gh", "run", "view", options @ .., "--log" | "--log-failed"] = args.as_slice() else {
++        return false;
++    };
++    let (mut run, mut job, mut repo) = (false, false, false);
++    let mut args = options.iter().copied();
++    while let Some(arg) = args.next() {
++        match arg {
++            "-R" | "--repo" if !repo && args.next().is_some_and(|s| REPO.is_match(s)) => {
++                repo = true
++            }
++            "--job" if !job && args.next().is_some_and(positive) => job = true,
++            id if !run && positive(id) => run = true,
++            _ => return false,
++        }
++    }
++    run || job
 +}
 +
 +fn search(args: &[&str]) -> bool {
@@ -1186,7 +1290,7 @@
 +}
 --- /dev/null
 +++ b/src/core/conservative_view/tests.rs
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,549 @@
 +use super::*;
 +
 +fn make(operation: OperationDef) -> View {
@@ -1685,4 +1789,54 @@
 +    ] {
 +        assert!(sed_range(s).is_err(), "{s}");
 +    }
++}
++
++#[test]
++fn actions_log_preserves_segments_and_message_continuations() {
++    let first = "Build\tRun tests\t2026-03-01T04:05:";
++    let input = format!(
++        "Build\tRun tests\t\u{feff}2026-03-01T04:05:01.1234567Z start\n{}\
++         Build\tRun tests\t\nBuild\tRun tests\t\ttrace\n{}{}{}",
++        format!("{first}02.7654321Z ##[error] duplicate  \n").repeat(20),
++        "Build\tRun tests\t2026-03-01T04:06:02Z next\n".repeat(12),
++        "Build\tUpload\t2026-03-01T04:06:02Z 日志\n".repeat(12),
++        format!("{first}03Z done\n").repeat(10),
++    );
++    let compact = actions_log(input.as_bytes()).unwrap();
++    assert!(compact.contains("04:05:\" × 20\n02.7654321Z"));
++    assert_eq!(restore_groups(compact.into_bytes()), input.as_bytes());
++
++    // A different minute per line should keep the shorter step-only layout.
++    let spanning = (0..20)
++        .map(|n| format!("Build\tRun tests\t2026-03-01T04:{n:02}:01Z test\n"))
++        .collect::<String>();
++    let grouped = actions_log(spanning.as_bytes()).unwrap();
++    assert!(grouped.contains("tests\\t\" × 20\n2026-03-01T"));
++    assert_eq!(restore_groups(grouped.into_bytes()), spanning.as_bytes());
++}
++
++#[test]
++fn actions_log_limits_the_bom_exception_to_timestamp_boundaries() {
++    let raw = "build\ttests\t2026-03-01T04:05:06Z test\n".repeat(20);
++    for bad in [
++        "other\tstep\tunknown\n",
++        "malformed\n",
++        "\tstep\t2026-03-01T04:05:07Z text\n",
++        "build\t\t2026-03-01T04:05:07Z text\n",
++        "build\ttests\t\u{feff}continuation\n",
++        "build\ttests\t\u{feff}2026-03-01T04:05:06Z text\u{feff}\n",
++        "build\ttests\t\u{feff}\u{feff}2026-03-01T04:05:06Z text\n",
++        "build\ttests\t\u{feff}2026-03-01T04:65:06Z text\n",
++        "\u{feff}build\ttests\t2026-03-01T04:05:06Z text\n",
++        "build\ttests\t\u{202e}unsafe\n",
++        "build\ttests\t\u{1b}[0m\n",
++        "build\ttests\tcrlf\r\n",
++        "build\ttests\ttruncated",
++    ] {
++        assert!(actions_log(format!("{raw}{bad}").as_bytes()).is_none());
++    }
++    assert!(actions_log(b"build\ttests\t\xff\n").is_none());
++    let marked = "build\ttests\t\u{feff}2026-03-01T04:05:06Z start\n";
++    assert!(view_text(marked.as_bytes()).is_none());
++    assert!(group(GH_LOG, format!("{marked}{raw}").as_bytes()).is_none());
 +}

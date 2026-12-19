@@ -32,5 +32,6 @@
   "go test <test-options>",
   "journalctl <tail-options>",
   "git grep <numbered-search>",
-  "nl -ba <file>"
+  "nl -ba <file>",
+  "cat -n <file>"
 ]
