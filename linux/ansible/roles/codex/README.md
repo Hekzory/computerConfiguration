@@ -407,16 +407,15 @@ and [metrics catalog](https://learn.chatgpt.com/docs/config-file/config-advanced
 ## Shared memory and instructions
 
 The system defaults enable local Codex memories with `gpt-6.2-sol` for extraction
-and consolidation. Built-in background memory jobs use their own
-lower effort levels, an explicitly approved exception to the high-or-higher
-instruction. The role also upgrades existing user memory overrides from GPT-6.1 Sol
+and consolidation. Built-in background memory jobs use their own reasoning
+effort. The role also upgrades existing user memory overrides from GPT-6.1 Sol
 and GPT-6 Astra to their GPT-6.2 equivalents. Other memory model overrides are
 preserved. These background requests use Codex quota.
 
 The role manages a marked block in `~/.codex/AGENTS.md` from
 [`files/AGENTS.md`](files/AGENTS.md), preserving personal instructions outside the
-block. It contains the no-Luna rule, reasoning minimum and shared working
-agreements. Start a new Codex session after deployment.
+block. It sets shared working agreements, not a model restriction or a minimum
+reasoning effort. Start a new Codex session after deployment.
 
 Memory contents stay on each machine under its Codex home; this repository does
 not deploy memories or chat history. To bring over eligible Claude memories, use
