@@ -180,7 +180,7 @@ denial, so these checks must not be mistaken for a sandbox.
 
 ## RTK output filtering
 
-On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
+On x86_64 Linux, the role installs a checksum-pinned RTK OSS
 build from this repository's releases in `~/.local/bin/rtk` and registers a
 user hook. The build applies the native view patch to pinned upstream RTK
 OSS sources. The role trusts the hook through Codex's app server when the
