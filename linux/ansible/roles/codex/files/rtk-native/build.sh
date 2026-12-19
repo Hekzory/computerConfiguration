@@ -19,8 +19,8 @@ curl --fail --show-error --silent --location --proto '=https' --retry 3 \
 printf '%s  %s\n' "$RTK_SOURCE_SHA256" "$archive" | sha256sum --check
 tar -xzf "$archive" -C "$workspace"
 cd "$workspace/rtk-$RTK_VERSION"
-git apply --unidiff-zero --check "$files/rtk.patch"
-git apply --unidiff-zero "$files/rtk.patch"
+git apply --check "$files/rtk.patch"
+git apply "$files/rtk.patch"
 
 export CARGO_TARGET_DIR="$build_dir/target"
 cargo "+$RTK_RUST_VERSION" test --locked --no-default-features --target "$target" \
