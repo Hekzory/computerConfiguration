@@ -23,8 +23,7 @@ git apply --check "$files/rtk.patch"
 git apply "$files/rtk.patch"
 
 export CARGO_TARGET_DIR="$build_dir/target"
-cargo "+$RTK_RUST_VERSION" test --locked --no-default-features --target "$target" \
-    --lib core::conservative_view::tests
+cargo "+$RTK_RUST_VERSION" test --locked --no-default-features --target "$target" --lib
 cargo "+$RTK_RUST_VERSION" build --locked --no-default-features --release --target "$target" --bin rtk
 binary="$CARGO_TARGET_DIR/$target/release/rtk"
 python3 "$files/verify.py" "$binary"
