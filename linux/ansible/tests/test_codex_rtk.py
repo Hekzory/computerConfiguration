@@ -41,6 +41,7 @@ EXAMPLES = {
     "rg -n <search-options>": r"rg -n '\bword\s+term|two words' -g '*.py' 'some folder' src",
     "git grep <numbered-search>": "git grep -n -E 'one|two' HEAD -- src",
     "nl -ba <file>": "nl -ba file",
+    "cat -n <file>": "cat -n file",
     "git ls-files -- <directory>...": "git ls-files -- src docs",
     "git ls-tree -r --name-only <revision>": "git ls-tree -r --name-only master",
     "git ls-tree -r --name-only <revision> <directory>...": "git ls-tree -r --name-only HEAD src docs",
@@ -213,15 +214,31 @@ class Gate(unittest.TestCase):
                             "nl -ba --help", "nl -ba src | head", "nl -ba missing | sed -n '1,2p'"):
                 self.assertIsNone(self.invoke(command), command)
 
+    @patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "cat -n <file>"})
+    def test_numbered_cat_requires_one_regular_file_and_its_own_permission(self):
+        (self.project / "a | b").touch()
+        os.mkfifo(self.project / "pipe")
+        self.assertIn("view", self.invoke("cat -n 'a | b' | head"))
+        for command in (
+            "cat file", "cat -n", "cat -n -", "cat -n --help", "cat -n -- file", "cat -b file",
+            "cat -n src", "cat -n pipe", "cat -n missing", "cat -n file file", "cat '-n file'",
+            "cat -n src | head", "cat -n missing | sed -n '1,2p'", "cat -n file > out",
+        ):
+            self.assertIsNone(self.invoke(command), command)
+        self.policy.write_text('["nl -ba <file>"]')
+        for command in ("cat -n file", "cat -n file | head", "cat -n file | sed -n '1,2p'"):
+            self.assertIsNone(self.invoke(command), command)
+
     def test_numbered_file_only_accepts_static_line_selectors(self):
         for suffix, option in (
             (" | head", "--head 10"), ("|head -n 25", "--head 25"),
             (" | sed -n '12,30p'", "--sed 12,30p"), ("|sed -n '3,3p'", "--sed 3,3p"),
         ):
-            original = "nl -ba file" + suffix
-            self.assertIn(option, self.invoke(original, raw=True))
-            self.assertIsNone(self.invoke(original, legacy=True))
-            self.assertIsNone(self.invoke(original, tty=True))
+            for prefix in ("nl -ba file", "cat -n file"):
+                original = prefix + suffix
+                self.assertIn(option, self.invoke(original, raw=True))
+                self.assertIsNone(self.invoke(original, legacy=True))
+                self.assertIsNone(self.invoke(original, tty=True))
         for suffix in (
             "head -n 0", "head -c 10", "sed -n '0,5p'", "sed -n '8,2p'", "sed -n '1,02p'",
             "sed -n '1,3p;4,6p'", "sed -n '1,2w out'", "sed -n '1,2p' file", "sed -n '1,$p'",
@@ -229,6 +246,7 @@ class Gate(unittest.TestCase):
             "sed -n '1,2p' && true", "sed -n '1,2p'\n", 'sed -n "$range"', "tail -5",
         ):
             self.assertIsNone(self.invoke("nl -ba file | " + suffix), suffix)
+            self.assertIsNone(self.invoke("cat -n file | " + suffix), suffix)
         self.assertIsNone(self.invoke("rg -n foo src | sed -n '1,5p'"))
         with patch.dict(os.environ, {"FIXTURE_VIEW_KEY": "rg -n <search-options>"}):
             self.assertIsNone(self.invoke("nl -ba file | sed -n '1,2p'"))
