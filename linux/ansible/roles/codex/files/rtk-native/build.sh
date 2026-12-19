@@ -3,10 +3,10 @@ set -euo pipefail
 
 target=${1:?Pass a Linux musl target}
 build_dir=${2:?Pass a build directory}
-case "$target" in
-    x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;;
-    *) printf 'Unsupported RTK target: %s\n' "$target" >&2; exit 2 ;;
-esac
+if [[ "$target" != x86_64-unknown-linux-musl ]]; then
+    printf 'Unsupported RTK target: %s\n' "$target" >&2
+    exit 2
+fi
 files=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source "$files/source.env"
@@ -19,12 +19,11 @@ curl --fail --show-error --silent --location --proto '=https' --retry 3 \
 printf '%s  %s\n' "$RTK_SOURCE_SHA256" "$archive" | sha256sum --check
 tar -xzf "$archive" -C "$workspace"
 cd "$workspace/rtk-$RTK_VERSION"
-git apply --unidiff-zero --check "$files/rtk.patch"
-git apply --unidiff-zero "$files/rtk.patch"
+git apply --check "$files/rtk.patch"
+git apply "$files/rtk.patch"
 
 export CARGO_TARGET_DIR="$build_dir/target"
-cargo "+$RTK_RUST_VERSION" test --locked --no-default-features --target "$target" \
-    --lib core::conservative_view::tests
+cargo "+$RTK_RUST_VERSION" test --locked --no-default-features --target "$target" --lib
 cargo "+$RTK_RUST_VERSION" build --locked --no-default-features --release --target "$target" --bin rtk
 binary="$CARGO_TARGET_DIR/$target/release/rtk"
 python3 "$files/verify.py" "$binary"
