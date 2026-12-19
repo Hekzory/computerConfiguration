@@ -81,6 +81,9 @@ from pathlib import Path
 import signal
 import sys
 Path(os.environ["RTK_TEST_CALLS"]).open("ab").write(b"x")
+if "RTK_TEST_ARGV" in os.environ:
+    import json
+    assert sys.argv[1:] == json.loads(os.environ["RTK_TEST_ARGV"])
 sys.stdout.buffer.write(Path(os.environ["RTK_TEST_OUT"]).read_bytes())
 sys.stdout.buffer.flush()
 sys.stderr.buffer.write(Path(os.environ["RTK_TEST_ERR"]).read_bytes())
@@ -271,6 +274,51 @@ def main():
         gain = json.loads(run("gain", "--all", "--format", "json").stdout)["summary"]
         assert gain["total_commands"] == len(policy) and gain["total_saved"] > 0, gain
         assert calls.stat().st_size == len(policy), "some commands ran more than once"
+
+        # Only the manual flag can select timestamp grouping or accept a BOM.
+        marked = GH_LOG.replace(b"\t2026", b"\t\xef\xbb\xbf2026", 1)
+        assert invoke(["gh", "run", "view", "123", "--log"], marked).stdout == marked
+        path = f"{tools}:{env['PATH']}"
+        log_args = ["gh", "run", "view", "123", "-R", "org/project", "--log-failed"]
+
+        def actions(argv, status="0", warning=b"", **extra):
+            stdout.write_bytes(marked)
+            stderr.write_bytes(warning)
+            before = calls.stat().st_size
+            result = run("view", "--actions-log", "--", *argv, PATH=path,
+                         RTK_TEST_ARGV=json.dumps(argv[1:]), RTK_TEST_STATUS=status, **extra)
+            assert calls.stat().st_size == before + 1
+            return result
+
+        for argv in (
+            log_args,
+            ["gh", "run", "view", "--job", "42", "--log"],
+            ["gh", "run", "view", "123", "--repo", "org/project", "--job", "42", "--log"],
+        ):
+            check_gate(argv, None)
+            result = actions(argv)
+            assert (result.returncode, result.stderr) == (0, b""), result
+            assert b"04:05:" in result.stdout and restore_groups(result.stdout) == marked
+        for disabled in ("RTK_DISABLED", "RTK_NO_TOML"):
+            assert actions(log_args, **{disabled: "1"}).stdout == marked
+        failed = actions(log_args, "8")
+        assert (failed.returncode, failed.stdout) == (8, marked)
+        warning = actions(log_args, warning=b"diagnostic\n")
+        assert (warning.stdout, warning.stderr) == (marked, b"diagnostic\n")
+        before = calls.stat().st_size
+        for args in (
+            ["git", "run", "view", "123", "--log"], ["gh", "run", "rerun", "123", "--log"],
+            ["gh", "run", "view", "--log"], ["gh", "run", "view", "0", "--log"],
+            [*log_args, "--web"], [*log_args[:-1], "--json", "jobs", "--log"],
+            [*log_args[:-1], "--repo", "a/b", "--log"], [*log_args[:-1], "--job", "-1", "--log"],
+            [*log_args[:-1], "--job 42", "--log"], [*log_args[:5], "x/y/z", "--log"],
+        ):
+            result = run("view", "--actions-log", "--", *args, PATH=path, RTK_TEST_STATUS="0")
+            assert result.returncode != 0 and not result.stdout, args
+        for options in (["--head", "2"], ["--sed", "1,2p"], ["--pipefail=true"]):
+            assert run("view", "--actions-log", *options, "--", *log_args, PATH=path).returncode == 2
+        assert calls.stat().st_size == before, "invalid Actions view launched a child"
+
         for argv, key in (
             (["rg", "-n", "word", "project"], "rg -n <search-options>"),
             (["rg", "-in", "--hidden", "-g*.py", "word", "-M120", "project"], "rg -n <search-options>"),

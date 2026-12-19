@@ -219,6 +219,23 @@ opt in with `allow_head` and `allow_sed`. Bash selects the original rows
 before RTK formats them and respects `pipefail`. Other pipelines, shell
 chaining and interactive commands run directly.
 
+For a compact, read-only view of GitHub Actions logs in a non-interactive
+session, request timestamp grouping explicitly.
+
+```sh
+rtk view --actions-log -- gh run view 123 -R owner/repo --log-failed
+rtk view --actions-log -- gh run view --job 456 --log
+```
+
+The last argument must be `--log` or `--log-failed`. Supply a numeric run ID
+or `--job` ID and optionally `-R` or `--repo` with `owner/repo`. This view
+compares consecutive job and step groups with groups sharing a UTC minute.
+The quoted prefix and count reconstruct each group, including identical
+rows and blank continuations. A UTF-8 BOM is preserved only where GitHub
+places it immediately before a timestamp. Other occurrences leave the
+entire output unchanged. The hook never adds this flag. For scripts that
+parse the original tab-separated rows, use `RTK_DISABLED=1 gh run view …`.
+
 The role seeds `~/.codex/hooks/rtk-allowlist.json` and installs the native
 TOML rules in `~/.config/rtk/filters.toml` for new installations and profiles
 with previous shipped defaults. Upgrades require the exact trusted bytes of
