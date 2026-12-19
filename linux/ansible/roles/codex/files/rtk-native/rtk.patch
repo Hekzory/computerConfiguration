@@ -14,7 +14,7 @@
 +        sed: Option<String>,
 +        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
 +        pipefail: bool,
-+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        #[arg(required = true, trailing_var_arg = true)]
 +        args: Vec<OsString>,
 +    },
 +
@@ -27,7 +27,7 @@
 +        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
-+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        #[arg(required = true, trailing_var_arg = true)]
 +        args: Vec<OsString>,
 +    },
 +
