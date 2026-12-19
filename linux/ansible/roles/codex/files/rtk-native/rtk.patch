@@ -1,6 +1,6 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -824,0 +825,17 @@
+@@ -828,0 +829,17 @@
 +    /// Execute an exact command with a conservative output view
 +    View {
 +        /// Group GitHub Actions logs for display only. Pass gh run view after --.
@@ -18,7 +18,7 @@
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1284,0 +1302,12 @@
+@@ -1288,0 +1306,12 @@
 +    /// Print the conservative view allowlist key for exact argv, without running it
 +    ViewKey {
 +        /// Require an explicit post-head view.
@@ -31,13 +31,13 @@
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1963,0 +1993,5 @@
+@@ -1967,0 +1997,5 @@
 +    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
 +        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
 +        return core::conservative_view::execute(&argv, Some(view));
 +    }
 +
-@@ -3692,0 +3727,8 @@
+@@ -3776,0 +3811,8 @@
 +            HookCommands::ViewKey { args, head, sed } => {
 +                if let Some(key) = core::conservative_view::key(&args, head, sed.is_some()) {
 +                    println!("{key}");
@@ -46,7 +46,7 @@
 +                    1
 +                }
 +            }
-@@ -3738,0 +3781,7 @@
+@@ -3822,0 +3865,7 @@
 +        }
 +
 +        Commands::View { args, actions_log: true, .. } => {
@@ -60,7 +60,7 @@
 +    "view",
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
-@@ -10,0 +11 @@
+@@ -11,0 +12 @@
 +pub mod conservative_view;
 --- a/src/core/stream.rs
 +++ b/src/core/stream.rs
@@ -215,7 +215,7 @@
 +
 --- a/src/core/tracking.rs
 +++ b/src/core/tracking.rs
-@@ -2470,0 +2471,22 @@
+@@ -2769,0 +2770,22 @@
 +    pub fn track_byte_sizes(
 +        &self,
 +        original_cmd: &str,
@@ -243,24 +243,20 @@
 @@ -72,0 +73,2 @@
 +    #[serde(default)]
 +    pub argv: Vec<String>,
-@@ -90,0 +93,2 @@
-+    exclude_command: Option<String>,
+@@ -94,0 +97 @@
 +    view: Option<super::conservative_view::ViewDef>,
-@@ -145,0 +150,2 @@
-+    exclude_regex: Option<Regex>,
+@@ -150,0 +154 @@
 +    pub view: Option<super::conservative_view::View>,
-@@ -199,0 +206,8 @@
-+        }
-+
+@@ -206,0 +211,8 @@
 +        #[cfg(all(unix, not(test)))]
 +        if let Some(content) = system_filters() {
 +            match Self::parse_and_compile(&content, "/etc/rtk/filters.toml") {
 +                Ok(f) => filters.extend(f),
 +                Err(err) => eprintln!("[rtk] warning: system filters: {err}"),
 +            }
-@@ -260,0 +275,18 @@
-+}
++        }
 +
+@@ -267,0 +280,18 @@
 +// Host defaults are installed by the administrator. The normal trust-gated
 +// project and user files have priority over this file.
 +#[cfg(all(unix, not(test)))]
@@ -277,7 +273,9 @@
 +        .read_to_string(&mut content)
 +        .ok()?;
 +    (content.len() <= 256 * 1024).then_some(content)
-@@ -329,0 +362,15 @@
++}
++
+@@ -334,0 +365,15 @@
 +    if def.view.is_some()
 +        && (def.strip_ansi
 +            || !def.replace.is_empty()
@@ -293,27 +291,12 @@
 +    {
 +        return Err("view cannot be combined with text filtering options".into());
 +    }
-@@ -398,0 +446,10 @@
-+        exclude_regex: def
-+            .exclude_command
-+            .as_deref()
-+            .map(Regex::new)
-+            .transpose()
-+            .map_err(|error| format!("invalid exclude_command regex: {error}"))?,
+@@ -410,0 +456,4 @@
 +        view: def
 +            .view
 +            .map(super::conservative_view::ViewDef::compile)
 +            .transpose()?,
-@@ -594 +651,7 @@
--    filters.iter().find(|f| f.match_regex.is_match(command))
-+    filters.iter().find(|f| {
-+        f.match_regex.is_match(command)
-+            && !f
-+                .exclude_regex
-+                .as_ref()
-+                .is_some_and(|exclude| exclude.is_match(command))
-+    })
-@@ -874 +937,13 @@
+@@ -924 +973,13 @@
 -            let actual = apply_filter(compiled, &test.input);
 +            let actual = if let Some(view) = &compiled.view {
 +                let argv = test
@@ -1840,3 +1823,8 @@
 +    assert!(view_text(marked.as_bytes()).is_none());
 +    assert!(group(GH_LOG, format!("{marked}{raw}").as_bytes()).is_none());
 +}
+--- a/src/core/telemetry.rs
++++ b/src/core/telemetry.rs
+@@ -141 +141 @@
+-    uname uniq untrust unzip uptime uv vagrant valgrind vault vercel verify vite vitest vmstat
++    uname uniq untrust unzip uptime uv vagrant valgrind vault vercel verify view vite vitest vmstat
