@@ -36,19 +36,11 @@ permissions:
 
 jobs:
   build:
-    name: RTK OSS (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-    runs-on: ${{ matrix.runner }}
+    name: RTK OSS (x86_64-unknown-linux-musl)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      RTK_TARGET: ${{ matrix.target }}
+      RTK_TARGET: x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
       - name: Install build tools
@@ -67,7 +59,7 @@ jobs:
           bash linux/ansible/roles/codex/files/rtk-native/build.sh "$RTK_TARGET" "$RUNNER_TEMP/rtk"
       - uses: actions/upload-artifact@v7
         with:
-          name: rtk-oss-${{ matrix.target }}
-          path: ${{ runner.temp }}/rtk/rtk-oss-${{ matrix.target }}.tar.gz*
+          name: rtk-oss-${{ env.RTK_TARGET }}
+          path: ${{ runner.temp }}/rtk/rtk-oss-${{ env.RTK_TARGET }}.tar.gz*
           if-no-files-found: error
           retention-days: 7

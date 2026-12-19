@@ -3,10 +3,10 @@ set -euo pipefail
 
 target=${1:?Pass a Linux musl target}
 build_dir=${2:?Pass a build directory}
-case "$target" in
-    x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;;
-    *) printf 'Unsupported RTK target: %s\n' "$target" >&2; exit 2 ;;
-esac
+if [[ "$target" != x86_64-unknown-linux-musl ]]; then
+    printf 'Unsupported RTK target: %s\n' "$target" >&2
+    exit 2
+fi
 files=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source "$files/source.env"

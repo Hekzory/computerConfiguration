@@ -80,4 +80,3 @@ codex_otel_token_paths:
 codex_rtk_release: codex-rtk-v1.3.0-7
 codex_rtk_checksums:
   x86_64: f60e5d749de4056d5538cbb9a63ad7270b0536fcc91dd44ce8f5dcf93f05d376
-  aarch64: 8efee9501c00d3efa2ca1ce423c38d76f6bf296c837182acac29908c379e02e5
