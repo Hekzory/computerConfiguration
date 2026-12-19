@@ -226,6 +226,16 @@ def main():
             assert (selected.returncode, selected.stdout.decode().strip()) == expected, (argv, selected)
             assert bool(rewrite(shlex.join(argv))) == bool(key), argv
 
+        # A misspelled option must not dispatch a program with the same name.
+        flag = tools / "--unknown-view-flag"
+        flag.write_text('#!/bin/sh\nprintf ran\n')
+        flag.chmod(0o700)
+        for command in (["view"], ["hook", "view-key"]):
+            rejected = run(*command, flag.name, PATH=str(tools))
+            assert rejected.returncode == 2 and not rejected.stdout, rejected
+        explicit = run("view", "--", flag.name, PATH=str(tools))
+        assert (explicit.returncode, explicit.stdout) == (0, b"ran"), explicit
+
         config = Path(env["XDG_CONFIG_HOME"]) / "rtk/filters.toml"
         user_install = os.environ.get("RTK_TEST_USER_INSTALL") == "1"
         if user_install:

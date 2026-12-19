@@ -1,6 +1,9 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -824,0 +825,17 @@
+@@ -826,6 +826,23 @@
+         args: Vec<String>,
+     },
+
 +    /// Execute an exact command with a conservative output view
 +    View {
 +        /// Group GitHub Actions logs for display only. Pass gh run view after --.
@@ -14,11 +17,17 @@
 +        sed: Option<String>,
 +        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
 +        pipefail: bool,
-+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        #[arg(required = true, trailing_var_arg = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1284,0 +1302,12 @@
+     /// Execute command without filtering but track usage
+     ///
+     /// `rtk proxy` is a deprecated alias for this command, kept so agent
+@@ -1286,6 +1303,18 @@
+
+ #[derive(Debug, Subcommand)]
+ enum HookCommands {
 +    /// Print the conservative view allowlist key for exact argv, without running it
 +    ViewKey {
 +        /// Require an explicit post-head view.
@@ -27,17 +36,29 @@
 +        /// Permit only a static sed -n range after nl -ba or cat -n.
 +        #[arg(long, conflicts_with = "head", value_parser = core::conservative_view::sed_range)]
 +        sed: Option<String>,
-+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
++        #[arg(required = true, trailing_var_arg = true)]
 +        args: Vec<OsString>,
 +    },
 +
-@@ -1963,0 +1993,5 @@
+     /// Process Claude Code PreToolUse hook (reads JSON from stdin)
+     Claude,
+     /// Process Trae PreToolUse hook (reads JSON from stdin)
+@@ -1965,6 +1994,11 @@
+         core::toml_filter::find_matching_filter(&lookup_cmd)
+     };
+
 +    if let Some(view) = toml_match.and_then(|filter| filter.view.as_ref()) {
 +        let argv = args.iter().map(OsString::from).collect::<Vec<_>>();
 +        return core::conservative_view::execute(&argv, Some(view));
 +    }
 +
-@@ -3692,0 +3727,8 @@
+     if let Some(filter) = toml_match {
+         // TOML match: capture stdout for filtering
+         let result = if filter.filter_stderr {
+@@ -3774,6 +3808,14 @@
+                 hooks::hook_cmd::run_opencode(&args.join(" "), agent.as_deref())?;
+                 0
+             }
 +            HookCommands::ViewKey { args, head, sed } => {
 +                if let Some(key) = core::conservative_view::key(&args, head, sed.is_some()) {
 +                    println!("{key}");
@@ -46,25 +67,49 @@
 +                    1
 +                }
 +            }
-@@ -3738,0 +3781,7 @@
-+        }
-+
+             HookCommands::Check { agent, command } => {
+                 // Answers the same question the hooks answer, through the same
+                 // decision (`hooks::decision`) — not just "does a rewrite rule
+@@ -3822,6 +3864,13 @@
+             0
+         }
+
 +        Commands::View { args, actions_log: true, .. } => {
 +            core::conservative_view::run_actions_log(&args)?
 +        }
 +        Commands::View { args, head, sed, pipefail, .. } => {
 +            core::conservative_view::run(&args, head, sed, pipefail)?
++        }
++
+         Commands::Run {
+             command,
+             shell,
 --- a/src/core/constants.rs
 +++ b/src/core/constants.rs
-@@ -12,0 +13 @@
+@@ -10,6 +10,7 @@
+ /// RTK-only subcommands that should never fall back to raw execution.
+ /// When adding a new RTK-only subcommand to `Commands`, add its clap name here.
+ pub const RTK_META_COMMANDS: &[&str] = &[
 +    "view",
+     "gain",
+     "discover",
+     "learn",
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
-@@ -10,0 +11 @@
+@@ -9,6 +9,7 @@
+ pub mod classify;
+ pub mod config;
+ pub mod constants;
 +pub mod conservative_view;
+ pub mod db;
+ #[cfg(feature = "engine")]
+ pub mod deps;
 --- a/src/core/stream.rs
 +++ b/src/core/stream.rs
-@@ -825,0 +826,148 @@
+@@ -823,6 +823,154 @@
+     capture_raw(cmd)
+ }
+
 +/// A single reader owns both child pipes. On the first diagnostic, flush
 +/// earlier stdout and relay both channels without any further filtering.
 +#[cfg(unix)]
@@ -213,9 +258,15 @@
 +    }
 +}
 +
+ #[cfg(test)]
+ pub(crate) mod tests {
+     use super::*;
 --- a/src/core/tracking.rs
 +++ b/src/core/tracking.rs
-@@ -2470,0 +2471,22 @@
+@@ -2767,6 +2767,28 @@
+         }
+     }
+
 +    pub fn track_byte_sizes(
 +        &self,
 +        original_cmd: &str,
@@ -238,29 +289,55 @@
 +        }
 +    }
 +
+     /// Track passthrough commands (timing-only, no token counting).
+     ///
+     /// For commands that stream output or run interactively where output
 --- a/src/core/toml_filter.rs
 +++ b/src/core/toml_filter.rs
-@@ -72,0 +73,2 @@
+@@ -70,6 +70,8 @@
+     pub name: String,
+     pub input: String,
+     pub expected: String,
 +    #[serde(default)]
 +    pub argv: Vec<String>,
-@@ -90,0 +93,2 @@
-+    exclude_command: Option<String>,
+ }
+
+ #[derive(Deserialize)]
+@@ -92,6 +94,7 @@
+     /// unfiltered when matched). Useful because the `regex` crate has no lookahead.
+     #[serde(default)]
+     exclude_command: Option<String>,
 +    view: Option<super::conservative_view::ViewDef>,
-@@ -145,0 +150,2 @@
-+    exclude_regex: Option<Regex>,
+     #[serde(default)]
+     strip_ansi: bool,
+     /// Regex substitutions, applied line-by-line before match_output (stage 2).
+@@ -148,6 +151,7 @@
+     pub description: Option<String>,
+     match_regex: Regex,
+     exclude_regex: Option<Regex>,
 +    pub view: Option<super::conservative_view::View>,
-@@ -199,0 +206,8 @@
-+        }
-+
+     strip_ansi: bool,
+     replace: Vec<CompiledReplaceRule>,
+     match_output: Vec<CompiledMatchOutputRule>,
+@@ -204,6 +208,14 @@
+             Self::extend_with_trusted(&mut filters, &path);
+         }
+
 +        #[cfg(all(unix, not(test)))]
 +        if let Some(content) = system_filters() {
 +            match Self::parse_and_compile(&content, "/etc/rtk/filters.toml") {
 +                Ok(f) => filters.extend(f),
 +                Err(err) => eprintln!("[rtk] warning: system filters: {err}"),
 +            }
-@@ -260,0 +275,18 @@
-+}
++        }
 +
+         match Self::parse_and_compile(BUILTIN_TOML, "builtin") {
+             Ok(f) => filters.extend(f),
+             Err(e) => eprintln!("[rtk] warning: builtin filters: {}", e),
+@@ -265,6 +277,24 @@
+     }
+ }
+
 +// Host defaults are installed by the administrator. The normal trust-gated
 +// project and user files have priority over this file.
 +#[cfg(all(unix, not(test)))]
@@ -277,7 +354,15 @@
 +        .read_to_string(&mut content)
 +        .ok()?;
 +    (content.len() <= 256 * 1024).then_some(content)
-@@ -329,0 +362,15 @@
++}
++
+ /// Commands already handled by dedicated Rust modules (routed by Clap before TOML).
+ /// A TOML filter whose match_command matches one of these will never activate —
+ /// Clap routes the command before `run_fallback()` is reached.
+@@ -332,6 +362,21 @@
+         return Err("strip_lines_matching and keep_lines_matching are mutually exclusive".into());
+     }
+
 +    if def.view.is_some()
 +        && (def.strip_ansi
 +            || !def.replace.is_empty()
@@ -293,27 +378,24 @@
 +    {
 +        return Err("view cannot be combined with text filtering options".into());
 +    }
-@@ -398,0 +446,10 @@
-+        exclude_regex: def
-+            .exclude_command
-+            .as_deref()
-+            .map(Regex::new)
-+            .transpose()
-+            .map_err(|error| format!("invalid exclude_command regex: {error}"))?,
+     let match_regex = Regex::new(&def.match_command)
+         .map_err(|e| format!("invalid match_command regex: {}", e))?;
+
+@@ -408,6 +453,10 @@
+         description: def.description,
+         match_regex,
+         exclude_regex,
 +        view: def
 +            .view
 +            .map(super::conservative_view::ViewDef::compile)
 +            .transpose()?,
-@@ -594 +651,7 @@
--    filters.iter().find(|f| f.match_regex.is_match(command))
-+    filters.iter().find(|f| {
-+        f.match_regex.is_match(command)
-+            && !f
-+                .exclude_regex
-+                .as_ref()
-+                .is_some_and(|exclude| exclude.is_match(command))
-+    })
-@@ -874 +937,13 @@
+         strip_ansi: def.strip_ansi,
+         replace,
+         match_output,
+@@ -921,7 +970,19 @@
+         };
+
+         for test in tests {
 -            let actual = apply_filter(compiled, &test.input);
 +            let actual = if let Some(view) = &compiled.view {
 +                let argv = test
@@ -328,6 +410,9 @@
 +            } else {
 +                apply_filter(compiled, &test.input)
 +            };
+             // Trim trailing newlines: TOML multiline strings end with a newline
+             let actual_cmp = actual.trim_end_matches('\n').to_string();
+             let expected_cmp = test.expected.trim_end_matches('\n').to_string();
 --- /dev/null
 +++ b/src/core/conservative_view.rs
 @@ -0,0 +1,742 @@
@@ -1840,3 +1925,14 @@
 +    assert!(view_text(marked.as_bytes()).is_none());
 +    assert!(group(GH_LOG, format!("{marked}{raw}").as_bytes()).is_none());
 +}
+--- a/src/core/telemetry.rs
++++ b/src/core/telemetry.rs
+@@ -138,7 +138,7 @@
+     svn swc swift swiftc swiftformat swiftlint symfony syft systemctl tail tar task tasks tee
+     telemetry telnet terraform terragrunt test tflint tfsec tig tilt time timeout tmux tofu top
+     touch tox tr traceroute tree tree-sitter trivy trunk trust ts-node tsc tsx turbo ty type
+-    uname uniq untrust unzip uptime uv vagrant valgrind vault vercel verify vite vitest vmstat
++    uname uniq untrust unzip uptime uv vagrant valgrind vault vercel verify view vite vitest vmstat
+     volta watch wc webpack wget which whoami winget wp wrangler wrk xargs xcodebuild xcrun
+     xdg-open xmllint xz yadm yamllint yarn yq yum zig zip zsh zstd zypper
+ ";

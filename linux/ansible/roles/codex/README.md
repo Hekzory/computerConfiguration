@@ -180,7 +180,7 @@ denial, so these checks must not be mistaken for a sandbox.
 
 ## RTK output filtering
 
-On x86_64 and aarch64 Linux, the role installs a checksum-pinned RTK OSS
+On x86_64 Linux, the role installs a checksum-pinned RTK OSS
 build from this repository's releases in `~/.local/bin/rtk` and registers a
 user hook. The build applies the native view patch to pinned upstream RTK
 OSS sources. The role trusts the hook through Codex's app server when the
@@ -243,9 +243,9 @@ the native filter file. Local edits to either policy file or revoked trust
 stop both upgrades. If you already manage your filters file, you can copy views
 from the [bundled TOML](files/rtk-native/filters.toml). To use a custom TOML
 filter, add a rule with an exact `match_command` and review it with
-`rtk trust`. In RTK 1.3.0, `rtk verify --filter <name>`
-runs inline tests for trusted project-local `.rtk/filters.toml` files. An
-allowlist object has priority over the shipped view for that exact command.
+`rtk trust`. Use `rtk verify --filter <name>` to run inline tests from a
+trusted project-local `.rtk/filters.toml` file. An allowlist object has
+priority over the shipped view for that exact command.
 
 ```json
 {"command": "git status", "executable": "/usr/bin/git"}
@@ -294,11 +294,11 @@ operation and its parameters. `rtk /absolute/path/to/program ...` can also
 apply a matching view through RTK's TOML dispatcher. To configure that path
 in the allowlist, use the exact command and executable object shown above.
 
-The **Codex RTK binaries** workflow builds and tests both Linux musl targets
-from the checksum-pinned source and Cargo lockfile. For a new build, publish
-the two archives from the successful workflow run under a new
-`codex-rtk-v<upstream>-<revision>` release tag. Update the tag and both archive
-SHA-256 values in `defaults/main.yml` to deploy that release.
+The **Codex RTK binaries** workflow builds and tests the x86_64 Linux musl
+binary from the checksum-pinned source and Cargo lockfile. Publish the archive
+and its SHA-256 file from a successful run under a new
+`codex-rtk-v<upstream>-<revision>` release tag. Update the tag and the archive
+SHA-256 in `defaults/main.yml` to deploy that release.
 
 ## Desktop browser connection
 
