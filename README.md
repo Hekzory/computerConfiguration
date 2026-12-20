@@ -73,6 +73,20 @@ User-level dotfiles live under `linux/ansible/user_home/` mirroring `$HOME` layo
 
 Declarative configuration via WinGet Configuration at `windows/configuration.winget`, run on DSC v3 (winget installs it from the Store on first use). Apply with `winget configure -f windows/configuration.winget` from any terminal: winget asks for elevation once, for the units marked elevated. `winget configure test -f …` shows what is out of state without changing anything. Less actively maintained than the Linux side.
 
+Chrome and Chrome Beta use the current user's `CACertificatesWithConstraints`
+policy for Russian Trusted Root CA. WinGet owns the entire policy value. The
+embedded public certificate applies to the listed domains and their subdomains.
+Gosuslugi is excluded. Keep both constraint lists populated when editing the
+allowlist. Omitting either type permits all names of that type. The sole IP
+entry is a documentation address (`192.0.2.1/32`). Avoid installing the CA
+separately in Windows or Chrome.
+
+Check `chrome://policy` for an OK status. With the current certificates,
+`www.sberbank.ru` should load and `www.sberbank.com` should fail when both
+chain to this CA. To roll back, remove the resource from the configuration
+and delete only the `CACertificatesWithConstraints` value under
+`HKCU\Software\Policies\Google\Chrome`.
+
 Windows-side dotfiles (`.wslconfig`, the PowerShell 7 profile, Windows Terminal's settings, fastfetch's config) live under `windows/home/` and are deployed from the WSL guest: `./run.sh arch-core` there copies them into the Windows profile, together with the oh-my-posh theme it shares with Linux. Terminal's settings UI writes to the same file, so a change made there lasts until the next run; make it in the repo instead.
 
 ## CI
