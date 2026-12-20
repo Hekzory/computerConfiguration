@@ -187,6 +187,52 @@ resources:
       valueData:
         DWord: 0
 
+  # SETTINGS - Chrome (including Beta), current user only. Keep the public
+  # Russian Trusted Root CA out of the Windows trust store.
+  # Source: https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt
+  # DER SHA-256: D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31
+  # DNS and IP constraints are independent. Keep both lists nonempty.
+  # YAML line continuations preserve the compact REG_SZ already in use.
+  - name: Chrome scoped trust for Russian Trusted Root CA
+    type: Microsoft.Windows/Registry
+    properties:
+      keyPath: HKCU\Software\Policies\Google\Chrome
+      valueName: CACertificatesWithConstraints
+      valueData:
+        String: "[{\"certificate\":\"\
+          MIIFwjCCA6qgAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUxPzA9BgNVBAoMNlRoZSBNaW5p\
+          c3RyeSBvZiBEaWdpdGFsIERldmVsb3BtZW50IGFuZCBDb21tdW5pY2F0aW9uczEgMB4GA1UEAwwXUnVzc2lhbiBU\
+          cnVzdGVkIFJvb3QgQ0EwHhcNMjIwMzAxMjEwNDE1WhcNMzIwMjI3MjEwNDE1WjBwMQswCQYDVQQGEwJSVTE/MD0G\
+          A1UECgw2VGhlIE1pbmlzdHJ5IG9mIERpZ2l0YWwgRGV2ZWxvcG1lbnQgYW5kIENvbW11bmljYXRpb25zMSAwHgYD\
+          VQQDDBdSdXNzaWFuIFRydXN0ZWQgUm9vdCBDQTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAMfFOZ8p\
+          UAL3+r2nqqE0Zp52selXsKGFYoG0GM5bwz1bSFtCt+AZQMhkWQheI3poZAToYJu69pHLKS6QXBiwBC1cvzYmUYKM\
+          YZC7jE5YhEU2bSL0mX7NaMxMDmH2/NwuOVRj8OImVa5s1F4Uzn4Kv3PFlDBjjSjXKVY9kmjUBsXQrIHeaqmUIsPI\
+          lNWUnimXS0I0abExqkbdrXbXYwCOXhOO2pDUx3ckmJlCMUGacUTnylyQW2VsJIyIGA8V0xzdaeUXg0VZ6ZmNUr5Y\
+          Ber/EAOLPb8NYpsAhJe2mXjMB/J9HNsoFMBFJ0lLOT/+dQvjbdRZoOT8eqJpWnVDU+QL/qEZnz57N88OWM3rabJk\
+          RNdU/Z7x5SFIM9FrqtN8xewsiBWBI0K6XFuOBOTD4V08o4TzJ8+Ccq5XlCUW2L48pZNCYuBDfBh7FxkB7qDgGDia\
+          ftEkZZfApRg2E+M9G8wkNKTPLDc4wH0FDTijhgxR3Y4PiS1HL2Zhw7bD3CbslmEGgfnnZojNkJtcLeBHBLa52/dS\
+          wNU4WWLubaYSiAmA9IUMX1/RpfpxOxd4Ykmhz97oFbUaDJFipIggx5sXePAlkTdWnv+RWBxlJwMQ25oEHmRguNYf\
+          4Zr/Rxr9cS93Y+mdXIZaBEE0KS2iLRqaOiWBki9IMQU4phqPOBAaG7A+eP8PAgMBAAGjZjBkMB0GA1UdDgQWBBTh\
+          0YHlzlpfBKrS6badZrHF+qwshzAfBgNVHSMEGDAWgBTh0YHlzlpfBKrS6badZrHF+qwshzASBgNVHRMBAf8ECDAG\
+          AQH/AgEEMA4GA1UdDwEB/wQEAwIBhjANBgkqhkiG9w0BAQsFAAOCAgEAALIY1wkilt/urfEVM5vKzr6utOeDWCUc\
+          zmWX/RX4ljpRdgF+5fAIS4vHtmXkqpSCOVeWUrJV9QvZn6L227ZwuE15cWi8DCDal3Ue90WgAJJZMfTshN4OI8cq\
+          W9E4EG9wglbEtMnObHlms8F3CHmrw3k6KmUkWGoa+/ENmcVl68u/cMRl1JbW2bM+/3A+SAg2c6iPDlehczKx2oa9\
+          5QW0SkPPWGuNA/CE8CpyANIhu9XFrj3RQ3EqeRcSAQQod1RNuHpfETLU/A2gMmvn/w/sx7TB3W5BPs6rprOA37tu\
+          tPq9u6FTZOcG1OqjC/B7yTqgI7rbyvox7DEXoX7rIiEqyNNUguTk/u3SZ4VXE2kmxdmSh3TQvybfbnXV4JbCZVaq\
+          iZraqc7oZMnRoWrXRG3ztbnbes/9qhRGI7PqXqeKJBztxRTEVj8ONs1dWN5szTwaPIvhkhO3CO5ErU2rVdUr89wK\
+          pNXbBODFKRtgxUT70YpmJ46VVaqdAhOZD9EUUn4YaeLaS8AjSF/h7UkjOibNc4qVDiPP+rkehFWM66PVnP1Msh93\
+          tc+taIfCEYVMxjh8zNbFuoc7fzvvrFILLe7ifvEIUqSVIC/AzplM/Jxw7buXFeGP1qVCBEHq391d/9RAfaZ12zkw\
+          Fsl+IKwE/OZxW8AHa9i1p4GO0YSNuczzEm4=\
+          \",\"constraints\":{\"permitted_dns_names\":[\
+          \"tbank.ru\",\"tinkoff.ru\",\"sberbank.ru\",\"sbrf.ru\",\
+          \"vtb.ru\",\"alfabank.ru\",\"sovcombank.ru\",\"rshb.ru\",\
+          \"psbank.ru\",\"mkb.ru\",\"bspb.ru\",\"uralsib.ru\",\
+          \"domrfbank.ru\",\"mtsbank.ru\",\"pochtabank.ru\",\"pchtbnk.ru\",\
+          \"open.ru\",\"moex.com\",\
+          \"rosreestr.gov.ru\",\"nspd.gov.ru\",\"zakupki.gov.ru\",\"rzd.ru\",\
+          \"nspk.ru\",\"cbrpay.ru\"\
+          ],\"permitted_cidrs\":[\"192.0.2.1/32\"]}}]"
+
   # SETTINGS - winget's own settings.json. Full replaces the whole file, so
   # settings changed by hand go away on the next run.
   - name: winget settings
