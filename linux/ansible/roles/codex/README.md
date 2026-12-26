@@ -351,7 +351,7 @@ in `/analytics`. Telemetry and the private metrics exporter are configured
 independently.
 The defaults disable ambient suggestions and the Work Pets, Pages, Writing Style,
 bundled LaTeX and Code Review plugins. They also disable the Hotline, Pets, Pages,
-Writing Style and Safety Settings apps.
+Writing Style, Safety Settings and GitHub apps.
 The Codex App Tools server also excludes voice-call termination, chat
 sharing and its two LaTeX tools while retaining the other app tools.
 The server is disabled by default so standalone CLI sessions do not start it
