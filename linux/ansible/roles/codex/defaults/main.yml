@@ -45,6 +45,9 @@ codex_user_config_updates:
       enabled: false
     connector_openai_write_like_me:
       enabled: false
+    # GitHub can expose tools through Codex Apps even with the plugin disabled.
+    connector_76869538009648d5b282a4bb21c3d157:
+      enabled: false
 # WSL includes WSLg. On native Linux leave unknown machines and GUI hosts alone.
 codex_effective_disabled_skills: >-
   {{ codex_user_disabled_skills + (['visualize:visualize'] if
