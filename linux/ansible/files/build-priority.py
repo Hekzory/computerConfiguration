@@ -2,6 +2,7 @@
 
 import os
 import re
+import select
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -104,12 +105,23 @@ def candidates():
 
 
 def move(bus, fds):
+    # Short builds can exit while we scan the remaining desktop processes.
+    # D-Bus handles are indices into the original FD list, even across gaps.
+    pidfds = fds.peek_fds()
+    poller = select.poll()
+    for fd in pidfds:
+        poller.register(fd, select.POLLIN)
+    exited = {fd for fd, _ in poller.poll(0)}
+    handles = [i for i, fd in enumerate(pidfds) if fd not in exited]
+    if not handles:
+        return
+
     # A transient scope lives until its last child exits, independently of
     # this helper. PID file descriptors prevent targeting a recycled PID.
     props = [
         ("Slice", GLib.Variant("s", "background.slice")),
         ("CollectMode", GLib.Variant("s", "inactive-or-failed")),
-        ("PIDFDs", GLib.Variant("ah", list(range(fds.get_length())))),
+        ("PIDFDs", GLib.Variant("ah", handles)),
     ]
     name = f"desktop-build-{time.monotonic_ns()}.scope"
     bus.call_with_unix_fd_list_sync(

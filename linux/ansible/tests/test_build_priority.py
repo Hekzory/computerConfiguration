@@ -72,6 +72,37 @@ class DesktopBuilds(unittest.TestCase):
                     [(1, "kitty-1.scope"), (2, "app-editor@abc.service")],
                 )
 
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux pidfds")
+    def test_move_only_live_builds(self):
+        def pidfd(pid):
+            fd = os.pidfd_open(pid)
+            self.addCleanup(os.close, fd)
+            return fd
+
+        with subprocess.Popen(["true"]) as child:
+            exited = pidfd(child.pid)
+        live = pidfd(os.getpid())
+        for batch, handles in (
+            ([exited], []),
+            ([exited, live], [1]),
+            ([live, exited, pidfd(os.getpid())], [0, 2]),
+            ([live], [0]),
+        ):
+            with self.subTest(handles=handles):
+                bus = MagicMock()
+                fds = MagicMock()
+                fds.peek_fds.return_value = batch
+                fds.get_length.return_value = len(batch)
+                with patch.object(self.helper["GLib"], "Variant") as variant:
+                    self.helper["move"](bus, fds)
+                call = bus.call_with_unix_fd_list_sync
+                if handles:
+                    call.assert_called_once()
+                    variant.assert_any_call("ah", handles)
+                    self.assertIs(call.call_args.args[8], fds)
+                else:
+                    call.assert_not_called()
+
 
 class LaptopJobs(unittest.TestCase):
     def test_parallelism_and_package_compression(self):
