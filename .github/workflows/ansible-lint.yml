@@ -42,10 +42,10 @@ jobs:
       - name: Run ansible-lint
         uses: ansible/ansible-lint@v26.11.1
         env:
-          # Only o-srv needs the CI proxy for releases.astral.sh. Keep GitHub,
-          # PyPI, Galaxy and the Actions cache on their normal direct routes.
+          # Only o-srv needs the CI proxy for releases.astral.sh.
+          # Galaxy redirects collection downloads to its S3 bucket.
           HTTPS_PROXY: ${{ startsWith(runner.name, 'o-srv-') && 'http://10.77.0.1:3128' || env.HTTPS_PROXY }}
-          NO_PROXY: ${{ startsWith(runner.name, 'o-srv-') && 'github.com,.github.com,.githubusercontent.com,.blob.core.windows.net,pypi.org,files.pythonhosted.org,galaxy.ansible.com,.ansible.com' || env.NO_PROXY }}
+          NO_PROXY: ${{ startsWith(runner.name, 'o-srv-') && 'github.com,.github.com,.githubusercontent.com,.blob.core.windows.net,pypi.org,files.pythonhosted.org,galaxy.ansible.com,.ansible.com,ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com' || env.NO_PROXY }}
           ANSIBLE_HOME: ${{ runner.temp }}/ansible-lint
         with:
           working_directory: "${{ github.workspace }}/linux/ansible"
