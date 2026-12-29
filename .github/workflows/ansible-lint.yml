@@ -28,15 +28,33 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Get Galaxy cache week
-        id: galaxy-week
-        run: date -u '+week=%G-W%V' >> "$GITHUB_OUTPUT"
-      - name: Cache Galaxy collections
-        uses: actions/cache@v6
+      - name: Get Galaxy cache keys
+        id: galaxy-keys
+        env:
+          PREFIX: galaxy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('linux/ansible/roles/requirements.yml') }}-
+        run: |
+          echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+          echo "weekly=$PREFIX$(date -u '+%G-W%V')" >> "$GITHUB_OUTPUT"
+      - name: Restore this week's Galaxy collections
+        id: galaxy-cache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/ansible-lint/collections
-          # A new week or requirements file starts with fresh collections.
-          key: galaxy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('linux/ansible/roles/requirements.yml') }}-${{ steps.galaxy-week.outputs.week }}
+          key: ${{ steps.galaxy-keys.outputs.weekly }}
+      - name: Check Galaxy on a weekly cache miss
+        id: galaxy-api
+        if: steps.galaxy-cache.outputs.cache-hit != 'true'
+        run: |
+          if ! curl -fsSL --max-time 10 https://galaxy.ansible.com/api/ >/dev/null; then
+            echo "offline=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Reuse earlier collections with the same requirements during a Galaxy outage
+        if: steps.galaxy-api.outputs.offline == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ansible-lint/collections
+          key: ${{ steps.galaxy-keys.outputs.weekly }}
+          restore-keys: ${{ steps.galaxy-keys.outputs.prefix }}
       - name: Add fake .git dir
         run: mkdir -p "${{ github.workspace }}/linux/ansible/.git"
       - name: Run ansible-lint
@@ -49,6 +67,13 @@ jobs:
           ANSIBLE_HOME: ${{ runner.temp }}/ansible-lint
         with:
           working_directory: "${{ github.workspace }}/linux/ansible"
+      # Keep a fallback out of the new week's cache so the next run retries Galaxy.
+      - name: Save fresh Galaxy collections after lint passes
+        if: steps.galaxy-cache.outputs.cache-hit != 'true' && steps.galaxy-api.outputs.offline != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ansible-lint/collections
+          key: ${{ steps.galaxy-keys.outputs.weekly }}
 
   # The dotfiles ship to every machine on the next run; a typo in them used to
   # get caught by the machines. shellcheck comes with the runner image.
