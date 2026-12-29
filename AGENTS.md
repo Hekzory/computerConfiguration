@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 Repo-level guide for agents working in this configuration repo.
 
