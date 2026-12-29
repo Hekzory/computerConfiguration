@@ -1,13 +1,16 @@
 """Exercise commit checks directly and through Git's named hooks."""
 
+import contextlib
 import os
 from pathlib import Path
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 FILES = Path(__file__).resolve().parents[1] / "roles/codex/files"
 
@@ -69,6 +72,49 @@ class CommitInputs(unittest.TestCase):
         result = self.check("syntax")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
+
+    def test_batch_reads_pending_scripts_and_config_by_object_id(self):
+        checks = runpy.run_path(str(FILES / "git-commit-checks.py"))
+        self.stage("normal-index.sh", "echo other\n")
+        index = self.repo / ".git/pending-index"
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(index)):
+            self.stage("empty.sh", "")
+            self.stage("not-shell.sh", "#!/usr/bin/python3\n")
+            self.stage("text", "ordinary text without a newline")
+            self.stage("x.json", "{}")
+            self.stage("y.toml", "a = 1\n")
+            name = "bin/with spaces\nand newline"
+            script = "#!/usr/bin/env -S bash -eu\necho staged"
+            self.stage(name, script).write_text("#!/usr/bin/python3\n")
+            with contextlib.chdir(self.repo), patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start:
+                self.assertEqual(list(checks["staged_scripts"]()), [
+                    (Path(name), script.encode(), True),
+                    (Path("empty.sh"), b"", False),
+                ])
+                self.assertEqual(checks["check_syntax"](), 0)
+            commands = [call.args[0] for call in start.call_args_list if call.args[0][:2] == ["git", "cat-file"]]
+            self.assertEqual(commands, [["git", "cat-file", "--batch"]] * 2)
+
+    def test_batch_skips_large_binary_and_resumes_with_large_script(self):
+        checks = runpy.run_path(str(FILES / "git-commit-checks.py"))
+        binary = self.repo / "binary"
+        with binary.open("wb") as stream:
+            stream.truncate(8 * 1024 * 1024)
+        subprocess.run(["git", "add", "--", binary.name], cwd=self.repo, check=True)
+        script = "#!/bin/bash\n" + "# padding\n" * 120000
+        self.stage("runner", script)
+        self.stage("tail.bash", "echo last")
+        with contextlib.chdir(self.repo):
+            self.assertEqual(list(checks["staged_scripts"]()), [
+                (Path("runner"), script.encode(), True),
+                (Path("tail.bash"), b"echo last", False),
+            ])
+
+    def test_batch_rejects_missing_object(self):
+        checks = runpy.run_path(str(FILES / "git-commit-checks.py"))
+        oid = subprocess.check_output(["git", "hash-object", "--stdin"], input=b"missing", cwd=self.repo)
+        with contextlib.chdir(self.repo), self.assertRaisesRegex(RuntimeError, "could not read staged run.sh"):
+            list(checks["staged_contents"]([(Path("run.sh"), oid.decode().strip())]))
 
     @unittest.skipUnless(shutil.which("fish"), "fish is unavailable")
     def test_fish_reads_index_without_executing_code(self):
