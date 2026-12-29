@@ -9,6 +9,18 @@ codex_corporate_skill_names:
   - publish-prototype
   - sh-cluster-create
   - sh-release
+# Each server also ships server.py, pyproject.toml, uv.lock and skill/SKILL.md.
+codex_corporate_python_mcps:
+  jira:
+    modules: [client.py, connection.py, views.py, wiki.py]
+    skill_files: [templates.md]
+    directories: [attachments]
+    before_link: jira-guidance.yml
+  victoriametrics:
+    modules: [client.py, views.py, results.py]
+    skill_files: [recipes.md]
+codex_corporate_external_skills: "{{ codex_corporate_skill_names | reject('in', codex_corporate_python_mcps) | list }}"
+
 codex_corporate_mcp_policy:
   mcp_servers:
     jira:

@@ -7,7 +7,7 @@
         codex_corporate_context_source + '/docs-researcher.md',
         user_home + '/.local/share/mcp-servers/node_modules/.bin/confluence-mcp-server',
         user_home + '/.config/confluence.token']
-       + (codex_corporate_skill_names | reject('equalto', 'victoriametrics')
+       + (codex_corporate_external_skills
           | map('regex_replace', '^', codex_corporate_skill_source + '/') | list) }}
   register: codex_corporate_prerequisites
   no_log: true
@@ -62,9 +62,6 @@
     - .codex/agents
     - .codex/corporate
     - .agents/skills
-    - .local/share/jira-mcp
-    - .local/share/jira-mcp/skill
-    - .local/share/jira-mcp/attachments
     - .local/share/agent-context
 
 - name: Codex corporate - inspect private asset destination directories
@@ -119,72 +116,15 @@
          codex_corporate_private_directories.results[1].stat.exists)
   changed_when: true
 
-- name: Codex corporate - install the MCP environment manager
-  community.general.pacman:
-    name: uv
-    state: present
-
-- name: Codex corporate - install Jira MCP and skill from this role
-  ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ user_home }}/.local/share/jira-mcp/{{ item.dest }}"
-    owner: "{{ the_user }}"
-    group: "{{ the_user }}"
-    mode: '0600'
-  loop:
-    - {src: jira-mcp/server.py, dest: server.py}
-    - {src: jira-mcp/client.py, dest: client.py}
-    - {src: jira-mcp/connection.py, dest: connection.py}
-    - {src: jira-mcp/views.py, dest: views.py}
-    - {src: jira-mcp/wiki.py, dest: wiki.py}
-    - {src: jira-mcp/pyproject.toml, dest: pyproject.toml}
-    - {src: jira-mcp/uv.lock, dest: uv.lock}
-    - {src: jira-skill/SKILL.md, dest: skill/SKILL.md}
-    - {src: jira-skill/templates.md, dest: skill/templates.md}
-    - {src: migrate-jira-guidance.py, dest: migrate-jira-guidance.py}
-
-- name: Codex corporate - synchronize the locked Jira SDK
-  become: true
-  become_user: "{{ the_user }}"
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/uv
-      - sync
-      - --locked
-      - --no-dev
-      - --no-managed-python
-      - --python
-      - /usr/bin/python3
-      - --project
-      - "{{ user_home }}/.local/share/jira-mcp"
-  register: codex_corporate_jira_sync
-  changed_when: codex_corporate_jira_sync.stderr is search('(?m)^(Installed|Uninstalled|Creating virtual environment)')
-  when: not ansible_check_mode
-
-- name: Codex corporate - retain existing private Jira project conventions once
-  become: true
-  become_user: "{{ the_user }}"
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/python3
-      - "{{ user_home }}/.local/share/jira-mcp/migrate-jira-guidance.py"
-      - "{{ codex_corporate_skill_source }}/jira"
-      - "{{ user_home }}/.config/jira/workflow.md"
-  register: codex_corporate_jira_notes
-  changed_when: codex_corporate_jira_notes.stdout == 'updated'
-  when: not ansible_check_mode
-
-- name: Codex corporate - link the managed Jira skill
-  ansible.builtin.file:
-    src: "{{ user_home }}/.local/share/jira-mcp/skill"
-    dest: "{{ user_home }}/.agents/skills/jira"
-    state: link
-    owner: "{{ the_user }}"
-    group: "{{ the_user }}"
-    force: "{{ ansible_check_mode }}"
-
-- name: Codex corporate - provision VictoriaMetrics
-  ansible.builtin.import_tasks: victoriametrics.yml
+# The base Codex role installs uv and the user configuration editor.
+- name: Codex corporate - provision local Python MCP servers
+  ansible.builtin.include_tasks: python-mcp.yml
+  loop: "{{ codex_corporate_python_mcps | dict2items }}"
+  loop_control:
+    loop_var: codex_corporate_server
+    label: "{{ codex_corporate_server.key }}"
+  vars:
+    codex_corporate_project: "{{ user_home }}/.local/share/{{ codex_corporate_server.key }}-mcp"
 
 - name: Codex corporate - link private work skills without changing personal skills
   ansible.builtin.file:
@@ -193,7 +133,7 @@
     state: link
     owner: "{{ the_user }}"
     group: "{{ the_user }}"
-  loop: "{{ codex_corporate_skill_names | reject('equalto', 'victoriametrics') | list }}"
+  loop: "{{ codex_corporate_external_skills }}"
 
 - name: Codex corporate - inspect installed user helpers
   ansible.builtin.stat:

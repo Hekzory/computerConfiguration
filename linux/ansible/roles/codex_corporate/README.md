@@ -64,6 +64,36 @@ exist are reported as planned, and the uninstalled hooks helper is skipped.
 Prerequisite checks still run. Hook merging is covered by the synthetic tests;
 repeat the check after an explicit installation to validate installed helpers.
 
+## Adding a local Python MCP server
+
+The base Codex role installs `uv`. Each entry in `codex_corporate_python_mcps`
+gets its own project, lockfile and virtual environment under
+`~/.local/share/<name>-mcp`. The role runs `uv sync --locked` as the user on
+every corporate run and links the project's `skill/` to `~/.agents/skills/<name>`.
+Check mode skips synchronization and migration.
+
+1. Put `server.py`, `pyproject.toml` and `uv.lock` in `files/<name>-mcp/` and
+   the skill's `SKILL.md` in `files/<name>-skill/`.
+2. Add the server name to `codex_corporate_python_mcps` in `defaults/main.yml`.
+   For just those four files, use `example: {}`. List extra project modules,
+   skill files and private directories explicitly, as in this example.
+
+   ```yaml
+   example:
+     modules: [client.py]
+     skill_files: [recipes.md]
+     directories: [reports]
+   ```
+
+   If a server needs a migration, `before_link` names a task file under
+   `tasks/` that runs after synchronization and before the skill link changes.
+   Jira uses this to preserve private instructions.
+3. Add the same name under `codex_corporate_mcp_policy.mcp_servers`. Follow
+   VictoriaMetrics for the interpreter path, entry point and reviewed tool
+   list. Keep `default_tools_approval_mode: prompt` and extend the policy
+   tests in `tests/test_codex_corporate.py`. Installation grants no tool
+   approvals on its own.
+
 ## Jira first connection
 
 Call `whoami` through the Jira MCP. On a fresh machine it returns a one-use

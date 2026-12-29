@@ -1,0 +1,57 @@
+- name: Codex corporate - create private MCP directories
+  ansible.builtin.file:
+    path: "{{ codex_corporate_project }}/{{ item }}"
+    state: directory
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0700'
+  loop: "{{ ['', 'skill'] + (codex_corporate_server.value.directories | default([])) }}"
+
+- name: Codex corporate - install the MCP project and its lockfile
+  ansible.builtin.copy:
+    src: "{{ codex_corporate_server.key }}-mcp/{{ item }}"
+    dest: "{{ codex_corporate_project }}/{{ item }}"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+  loop: "{{ ['server.py', 'pyproject.toml', 'uv.lock'] + (codex_corporate_server.value.modules | default([])) }}"
+
+- name: Codex corporate - install the MCP skill
+  ansible.builtin.copy:
+    src: "{{ codex_corporate_server.key }}-skill/{{ item }}"
+    dest: "{{ codex_corporate_project }}/skill/{{ item }}"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+  loop: "{{ ['SKILL.md'] + (codex_corporate_server.value.skill_files | default([])) }}"
+
+- name: Codex corporate - synchronize the locked MCP environment
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/uv
+      - sync
+      - --locked
+      - --no-dev
+      - --no-managed-python
+      - --python
+      - /usr/bin/python3
+      - --project
+      - "{{ codex_corporate_project }}"
+  register: codex_corporate_mcp_sync
+  changed_when: codex_corporate_mcp_sync.stderr is search('(?m)^(Installed|Uninstalled|Creating virtual environment)')
+  when: not ansible_check_mode
+
+- name: Codex corporate - run server-specific tasks before linking its skill
+  ansible.builtin.include_tasks: "{{ codex_corporate_server.value.before_link }}"
+  when: codex_corporate_server.value.before_link is defined
+
+- name: Codex corporate - link the managed MCP skill
+  ansible.builtin.file:
+    src: "{{ codex_corporate_project }}/skill"
+    dest: "{{ user_home }}/.agents/skills/{{ codex_corporate_server.key }}"
+    state: link
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    force: "{{ ansible_check_mode }}"

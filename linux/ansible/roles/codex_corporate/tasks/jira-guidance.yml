@@ -1,0 +1,20 @@
+- name: Codex corporate - install the Jira guidance migration
+  ansible.builtin.copy:
+    src: migrate-jira-guidance.py
+    dest: "{{ codex_corporate_project }}/migrate-jira-guidance.py"
+    owner: "{{ the_user }}"
+    group: "{{ the_user }}"
+    mode: '0600'
+
+- name: Codex corporate - retain existing private Jira project conventions once
+  become: true
+  become_user: "{{ the_user }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ codex_corporate_project }}/migrate-jira-guidance.py"
+      - "{{ codex_corporate_skill_source }}/jira"
+      - "{{ user_home }}/.config/jira/workflow.md"
+  register: codex_corporate_jira_notes
+  changed_when: codex_corporate_jira_notes.stdout == 'updated'
+  when: not ansible_check_mode
