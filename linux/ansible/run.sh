@@ -8,6 +8,7 @@ IFS=$'\n\t'
 readonly VALID_PLAYBOOKS=("arch-core" "arch-desktop" "arch-home")
 readonly INVENTORY_FILE="inventory.ini"
 readonly REQUIREMENTS_FILE="roles/requirements.yml"
+readonly SUDO_POLICY="etc/sudoers.d/10-timestamp-global"
 readonly COLLECTIONS_MAX_AGE=$((7 * 24 * 60 * 60))
 sudo_refresh_pid=""
 
@@ -129,14 +130,31 @@ install_requirements() (
     fi
 )
 
-# Main execution
+check_platform() {
+    local ID
+    # shellcheck source=/dev/null
+    source /etc/os-release
+    case "${ID:-}" in
+        arch|cachyos) ;;
+        *) die "This playbook requires Arch Linux or CachyOS" ;;
+    esac
+}
+
 main() {
-    # Check dependencies
-    check_files_exist "$PLAYBOOK_FILE" "$INVENTORY_FILE" "$REQUIREMENTS_FILE"
+    check_files_exist "$PLAYBOOK_FILE" "$INVENTORY_FILE" "$REQUIREMENTS_FILE" "$SUDO_POLICY"
+    check_platform
     check_command ansible-galaxy
     check_command ansible-playbook
+    check_command sudo
+    check_command visudo
+    # Render the same user-specific policy as Ansible. Validate the exact
+    # bytes that will be installed, before obtaining a sudo ticket.
+    local policy
+    policy=$(sed "s/{{ sudo_ticket_uid }}/$UID/g" "$SUDO_POLICY")
+    visudo -cf - <<< "$policy" >/dev/null || die "Invalid sudoers drop-in"
+    install_requirements
 
-    # Authenticate once up front (fingerprint or password) and keep the sudo
+    # Authenticate up front (fingerprint or password) and keep the sudo
     # ticket alive in the background. Ansible then runs plain `sudo -n`, which
     # never touches PAM -- with pam_fprintd in the sudo stack, every become
     # task would otherwise sit waiting for a finger. Needs the global ticket
@@ -144,13 +162,14 @@ main() {
     sudo -v || die "sudo authentication failed"
     # Bootstrap: the playbook ships this too, but the very first run needs it
     # already in place or every task would fail with "a password is required".
-    if [[ ! -f /etc/sudoers.d/10-timestamp-global ]]; then
-        sudo install -m 0440 etc/sudoers.d/10-timestamp-global /etc/sudoers.d/ || die "Failed to install sudoers drop-in"
+    if ! sudo -n cmp -s -- "/$SUDO_POLICY" - <<< "$policy"; then
+        sudo -n install -m 0440 /dev/stdin "/$SUDO_POLICY" <<< "$policy" || die "Failed to install sudoers drop-in"
+        # Switching from tty to global creates a different timestamp record.
+        # Only that first switch can require another touch.
+        sudo -v || die "Could not obtain the new user-wide sudo ticket"
     fi
     ( while sudo -n -v 2>/dev/null; do sleep 60; done ) &
     sudo_refresh_pid=$!
-
-    install_requirements
 
     echo "Running playbook..."
     if ! ansible-playbook -v "$PLAYBOOK_FILE" "${ansible_options[@]}"; then
