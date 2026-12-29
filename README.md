@@ -30,9 +30,15 @@ Run via the wrapper from `linux/ansible/`:
 ```
 
 The bundled inventory targets localhost. Under WSL, use `arch-core`. The
-wrapper checks the selected playbook before asking for the sudo password once
-up front, so the run prompts only once (and a fingerprint reader is touched
-once, not per task).
+wrapper checks the OS, the sudoers template and the Ansible collections
+before asking for sudo. It maintains one user-wide ticket for the invoking
+UID so workers without a terminal can use it. The first switch from a
+terminal ticket to a user-wide ticket may require a second confirmation.
+Subsequent runs authenticate once.
+
+Docker cleanup keeps stopped containers and volumes, including during the
+weekly timer. The playbook reads CPU vendor and total memory from the local
+Linux procfs and checks pacman options with the installed `pacman-conf`.
 
 The wrapper checks Galaxy for collection updates every seven days, or sooner
 if the requirements change or a required collection is missing. Pass
@@ -43,6 +49,12 @@ machine. Add `~/.ssh/github_signing_ed25519.pub` to your GitHub account as a
 **Signing Key** once per machine. Git then signs ordinary commits in repositories
 with a GitHub HTTPS or SSH remote, and GitHub can mark them **Verified**.
 For a new repository, add the GitHub remote before making the first commit.
+
+The fish helpers `gbr` and `gswitch` carry untracked files and preserve
+partially staged changes across branch switches. If a switch, rebase or push
+fails, the helper keeps its stash and prints the recovery command. Check
+`git status` and finish or abort any rebase before restoring the changes on
+the intended branch.
 
 `--corporate` enables the separate corporate Codex role inside the selected
 playbook's `arch-core` setup. It requires the private inputs described in

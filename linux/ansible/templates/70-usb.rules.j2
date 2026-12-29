@@ -1,25 +1,9 @@
-{% if is_laptop %}
 # Managed by Ansible — edit templates/70-usb.rules.j2
-# Laptop: allow USB autosuspend by default to save power, but keep input and
-# audio devices fully on so they don't lag or glitch.
-ACTION=="add", SUBSYSTEM=="usb", TEST=="power/control", ATTR{power/control}="auto"
+# Set power policy on the device, including the parent of composite interfaces.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", TEST=="power/control", ATTR{power/control}="{{ 'auto' if is_laptop | bool else 'on' }}"
 
-# Keep HID devices (keyboards, mice) fully on
+# 50-udev-default usually imported usb_id already. Match whole interface
+# descriptors, including boot keyboards (030101), mice (030102) and USB audio.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="", IMPORT{builtin}="usb_id"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:03????:*|*:0101??:*|*:0102??:*", TEST=="power/control", ATTR{power/control}="on"
 ACTION=="add", SUBSYSTEM=="usb", DRIVER=="usbhid", TEST=="power/control", ATTR{power/control}="on"
-ACTION=="add", SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*030000*", TEST=="power/control", ATTR{power/control}="on"
-
-# Keep USB Audio (AudioControl 01xx and AudioStreaming 01xx) fully on
-ACTION=="add", SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*0101??*|*0102??*", TEST=="power/control", ATTR{power/control}="on"
-{% else %}
-# Disable USB autosuspend for input devices (prevents lag/disconnects)
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="*", ATTR{idProduct}=="*", TEST=="power/control", ATTR{power/control}="on"
-
-# More targeted - only for HID devices (keyboards, mice)
-ACTION=="add", SUBSYSTEM=="usb", DRIVER=="usbhid", TEST=="power/control", ATTR{power/control}="on"
-
-# Keep USB HID (mice/keyboards) fully on
-ACTION=="add", SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*030000*", TEST=="power/control", ATTR{power/control}="on"
-
-# Keep USB Audio (both AudioControl 01xx and AudioStreaming 01xx) fully on
-ACTION=="add", SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*0101??*|*0102??*", TEST=="power/control", ATTR{power/control}="on"
-{% endif %}

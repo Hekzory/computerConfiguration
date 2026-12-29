@@ -1,5 +1,6 @@
 """Check the pending index and commit message supplied by Git."""
 
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -176,22 +177,53 @@ def staged_files():
         yield Path(os.fsdecode(path)), os.fsdecode(blob)
 
 
+def request_blob(git, path, blob):
+    # Request only object IDs from the pending index. Paths can contain newlines.
+    oid = blob.encode("ascii")
+    git.stdin.write(oid + b"\n")
+    git.stdin.flush()
+    header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", git.stdout.readline(128))
+    if not header or header[1] != oid:
+        raise RuntimeError(f"could not read staged {path}")
+    return int(header[2])
+
+
+def staged_contents(files, *, scripts_only=False):
+    files = iter(files)
+    for first in files:
+        with subprocess.Popen(["git", "cat-file", "--batch"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
+            for path, blob in chain((first,), files):
+                size = request_blob(git, path, blob)
+                prefix = b""
+                has_shebang = False
+                selected = True
+                if scripts_only:
+                    prefix = git.stdout.readline(min(256, size))
+                    has_shebang = bool(SHELL_SHEBANG.match(prefix))
+                    named = path.suffix in {".sh", ".bash"} or path.name in SHELL_NAMES
+                    selected = has_shebang or (named and not prefix.startswith(b"#!"))
+                    # A batch has no skip command. Drain small blobs, but
+                    # reopen the batch after a large non-script instead.
+                    if not selected and size > 1024 * 1024:
+                        if len(prefix) < 256 and not prefix.endswith(b"\n"):
+                            raise RuntimeError(f"could not read staged {path}")
+                        git.terminate()
+                        break
+                remaining = size - len(prefix)
+                body = git.stdout.read(remaining)
+                if len(body) != remaining or git.stdout.read(1) != b"\n":
+                    raise RuntimeError(f"could not read staged {path}")
+                if selected:
+                    yield path, prefix + body, has_shebang
+            else:
+                git.stdin.close()
+                if git.wait():
+                    raise RuntimeError("could not read staged objects")
+
+
 def staged_scripts():
-    for filename, blob in staged_files():
-        with subprocess.Popen(["git", "cat-file", "blob", blob], stdout=subprocess.PIPE) as git:
-            first_line = git.stdout.readline(256)
-            has_shebang = bool(SHELL_SHEBANG.match(first_line))
-            named_script = filename.suffix in {".sh", ".bash"} or filename.name in SHELL_NAMES
-            is_script = has_shebang or (named_script and not first_line.startswith(b"#!"))
-            if is_script:
-                content = first_line + git.stdout.read()
-            elif first_line:
-                git.terminate()
-                continue
-            if git.wait():
-                raise RuntimeError(f"could not read staged {filename}")
-        if is_script:
-            yield filename, content, has_shebang
+    return staged_contents(staged_files(), scripts_only=True)
 
 
 def is_jsonc(path):
@@ -208,16 +240,20 @@ def reject_constant(_):
     raise ValueError
 
 
-def check_syntax():
-    failed = False
-    fish = shutil.which("fish")
-    warned = False
+def staged_configs():
     for path, blob in staged_files():
         if path.suffix not in {".fish", ".toml", ".json"} or "templates" in path.parts:
             continue
         if path.suffix == ".json" and is_jsonc(path):
             continue
-        content = subprocess.check_output(["git", "cat-file", "blob", blob])
+        yield path, blob
+
+
+def check_syntax():
+    failed = False
+    fish = shutil.which("fish")
+    warned = False
+    for path, content, _ in staged_contents(staged_configs()):
         try:
             if path.suffix == ".toml":
                 tomllib.loads(content.decode("utf-8"))

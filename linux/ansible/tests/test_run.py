@@ -24,7 +24,7 @@ class RunFlow(unittest.TestCase):
         self.requirements = self.directory / 'roles/requirements.yml'
         binaries = self.directory / 'bin'
         binaries.mkdir()
-        for tool in ['sudo', 'ansible-galaxy', 'ansible-playbook', 'uname']:
+        for tool in ['sudo', 'visudo', 'ansible-galaxy', 'ansible-playbook', 'uname']:
             stub = binaries / tool
             stub.write_text(f'''#!{sys.executable}
 import json,os,sys
@@ -33,6 +33,13 @@ with open(os.environ['RUN_FLOW_LOG'], 'a') as stream:
     stream.write(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]) + '\\n')
 if Path(sys.argv[0]).name == 'sudo' and sys.argv[1:3] == ['-n', '-v']:
     sys.exit(1)
+if Path(sys.argv[0]).name == 'visudo':
+    Path('validated').write_text(sys.stdin.read())
+    sys.exit(int(os.environ.get('VISUDO_STATUS', '0')))
+if Path(sys.argv[0]).name == 'sudo' and 'cmp' in sys.argv:
+    sys.exit(not Path('installed').exists() or Path('installed').read_text() != sys.stdin.read())
+if Path(sys.argv[0]).name == 'sudo' and 'install' in sys.argv:
+    Path('installed').write_text(sys.stdin.read())
 if Path(sys.argv[0]).name == 'uname':
     print(os.environ['RUN_FLOW_KERNEL_RELEASE'])
 if Path(sys.argv[0]).name == 'ansible-galaxy':
@@ -45,6 +52,14 @@ if Path(sys.argv[0]).name == 'ansible-galaxy':
         (self.directory / 'inventory.ini').write_bytes((ROOT / 'inventory.ini').read_bytes())
         (self.directory / 'roles').mkdir()
         self.requirements.touch()
+        policy = Path('etc/sudoers.d/10-timestamp-global')
+        (self.directory / policy).parent.mkdir(parents=True)
+        (self.directory / policy).write_bytes((ROOT / policy).read_bytes())
+        self.release = self.directory / 'os-release'
+        self.release.write_text('ID=arch\n')
+        # Use a fixture for the platform check without a production override.
+        self.wrapper = self.directory / 'run.sh'
+        self.wrapper.write_text((ROOT / 'run.sh').read_text().replace('/etc/os-release', './os-release'))
         self.environment = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ['PATH'],
                                 XDG_CACHE_HOME=str(cache), RUN_FLOW_LOG=str(self.log))
 
@@ -52,7 +67,7 @@ if Path(sys.argv[0]).name == 'ansible-galaxy':
         self.log.unlink(missing_ok=True)
         environment = dict(self.environment, RUN_FLOW_ONLINE_STATUS=str(online_status),
                            RUN_FLOW_OFFLINE_STATUS=str(offline_status), RUN_FLOW_KERNEL_RELEASE=kernel_release)
-        result = subprocess.run(['bash', str(ROOT / 'run.sh'), *args], cwd=self.directory,
+        result = subprocess.run(['bash', str(self.wrapper), *args], cwd=self.directory,
                                 env=environment, capture_output=True, text=True, timeout=5)
         commands = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         return result, commands
@@ -79,6 +94,31 @@ if Path(sys.argv[0]).name == 'ansible-galaxy':
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Use arch-core under WSL.', result.stderr)
                 self.assertEqual(commands, [['uname', '-r']])
+
+    def test_foreign_os_and_bad_policy_abort_before_sudo(self):
+        self.release.write_text('ID=debian\nID_LIKE=arch\n')
+        result, commands = self.run_flow('arch-core')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands, [])
+        self.release.write_text('ID=arch\n')
+        self.environment['VISUDO_STATUS'] = '1'
+        result, commands = self.run_flow('arch-core')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands, [['visudo', '-cf', '-']])
+
+    def test_cachyos_checks_dependencies_and_policy_before_sudo(self):
+        self.release.write_text('ID="cachyos"\n')
+        result, commands = self.run_flow('arch-core')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(commands.index(GALAXY_UPGRADE), commands.index(['sudo', '-v']))
+        self.assertEqual(commands.count(['sudo', '-v']), 2)
+        installed = (self.directory / 'installed').read_text()
+        self.assertEqual(installed, (self.directory / 'validated').read_text())
+        self.assertIn(f'Defaults:#{os.getuid()} timestamp_type=global', installed)
+        result, commands = self.run_flow('arch-core')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands.count(['sudo', '-v']), 1)
+        self.assertFalse(any(c[0] == 'sudo' and 'install' in c for c in commands))
 
     def assert_galaxy_calls(self, *expected, args=('arch-core',), **statuses):
         result, commands = self.run_flow(*args, **statuses)
@@ -116,7 +156,7 @@ if Path(sys.argv[0]).name == 'ansible-galaxy':
         self.assertFalse(self.stamp.exists())
         result, commands = self.run_flow('arch-core', online_status=1, offline_status=1)
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any(c[0] == 'ansible-playbook' for c in commands))
+        self.assertFalse(any(c[0] in ('ansible-playbook', 'sudo') for c in commands))
         self.assert_galaxy_calls(GALAXY_UPGRADE)
 
     def test_corporate_option_reaches_each_normal_playbook(self):

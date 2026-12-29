@@ -1,11 +1,10 @@
 - name: Arch-core.yml - base setup for arch
   hosts: arch
   become: false
-  # The minimum covers user, env, platform, distribution and service manager.
-  # Keep processor for microcode selection and the desktop VA-API driver.
+  # Even "processor" collects devices, mounts and LVM. On localhost the two
+  # hardware values we need can be read directly from procfs.
   gather_subset:
     - '!all'
-    - processor
   vars:
     the_user: "{{ ansible_facts['user_id'] }}"
     user_home: "{{ ansible_facts['env'].HOME }}"
@@ -63,15 +62,20 @@
         name: systemd-resolved
         state: restarted
       when: resolved_enabled | default(false) | bool
+    - name: Check whether WSL has a local Docker service
+      listen: docker_changed
+      ansible.builtin.systemd_service:
+        name: docker.service
+      register: wsl_docker_unit
+      changed_when: false
+      when: is_wsl | bool
     - name: Restart docker
       become: true
       listen: docker_changed
-      # WSL included: a fresh nvidia runtime in daemon.json needs the restart there
-      # too. failed_when covers WSL setups that have no docker.service at all.
       ansible.builtin.service:
         name: docker.service
         state: restarted
-      failed_when: false
+      when: not (is_wsl | bool) or wsl_docker_unit.status.LoadState | default('') != 'not-found'
     - name: Regenerate initramfs
       become: true
       listen: initramfs_changed
@@ -127,7 +131,7 @@
   tasks:
     - name: Verify running on Arch Linux
       ansible.builtin.assert:
-        that: ansible_facts['distribution'] == "Archlinux"
+        that: ansible_facts['distribution'] | lower in ['archlinux', 'cachyos']
         fail_msg: "This playbook requires Arch Linux (detected: {{ ansible_facts['distribution'] }})"
         success_msg: "Arch Linux confirmed"
     # MACHINE CLASS - two profiles: laptop (battery-aware) vs not (performance-first).
@@ -166,10 +170,12 @@
         # | bool so an -e is_headless=false override (a string) isn't treated as truthy
         is_headless: "{{ (is_headless | default(not display_manager_scan.stat.exists)) | bool }}"
     # CONFIG - sudo
-    # user-wide ticket so run.sh's single `sudo -v` covers the whole play (see the file)
+    # A user-wide ticket covers the whole play, including workers without a tty.
     - name: Sudo - one ticket per user, not per terminal
       become: true
-      ansible.builtin.copy:
+      vars:
+        sudo_ticket_uid: "{{ ansible_facts['user_uid'] }}"
+      ansible.builtin.template:
         src: etc/sudoers.d/10-timestamp-global
         dest: /etc/sudoers.d/10-timestamp-global
         owner: root
@@ -177,28 +183,29 @@
         mode: "0440"
         validate: visudo -cf %s
     # CONFIG - Pacman
-    - name: Pacman - Enable color, ParallelDownloads, ILoveCandy, VerbosePkgLists, PrettyProgressBar # , and NoExtract fix for warnings
+    - name: Prepare and validate pacman options with the installed parser
       become: true
-      ansible.builtin.lineinfile:
-        path: /etc/pacman.conf
-        regexp: "{{ item.regexp }}"
-        line: "{{ item.line }}"
-        insertafter: "{{ item.insertafter | default(omit) }}"
-      loop:
-        # this one removes warnings but may break something, you are free to comment it
-        - {regexp: '^#NoExtract', line: 'NoExtract = usr/lib/security/pam_systemd_home.so' }
-        # ~5k game rules (steam, wine, every .exe under the sun) — none of them worth
-        # the scan time or the SCHED_IDLE leaks; the dir is also dropped below on
-        # machines that already had it extracted
-        - {regexp: '^NoExtract = etc/ananicy.d/', line: 'NoExtract = etc/ananicy.d/00-default/Games/*', insertafter: '^NoExtract = usr/lib/security'}
-        - {regexp: "^#Color$", line: "Color"}
-        - {regexp: "^#?ParallelDownloads.*$", line: "ParallelDownloads = 16"}
-        - {regexp: "^#ILoveCandy$", line: "ILoveCandy"}
-        - {regexp: "^#VerbosePkgLists$", line: "VerbosePkgLists"}
-        # PrettyProgressBar is CachyOS-patched-pacman only; anchor insert so stock Arch doesn't land it past the last [repo]
-        - {regexp: "^#?PrettyProgressBar$", line: "PrettyProgressBar", insertafter: "^ParallelDownloads"}
-      loop_control:
-        label: "{{ item.line }}"
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ playbook_dir }}/files/pacman-config.py"
+          - /etc/pacman.conf
+          - "{{ pacman_parallel_downloads }}"
+          - "{{ 'exclude-pam' if suppress_pam_systemd_home_warning | bool else 'keep-pam' }}"
+        strip_empty_ends: false
+      register: pacman_candidate
+      check_mode: false
+      changed_when: false
+
+    - name: Apply validated options without replacing repository definitions
+      become: true
+      ansible.builtin.copy:
+        content: "{{ pacman_candidate.stdout }}"
+        dest: /etc/pacman.conf
+        owner: root
+        group: root
+        mode: u+rw
     # PACKAGES - Upgrade
     - name: Full system upgrade via pacman
       become: true
@@ -282,9 +289,17 @@
     # above, which left the Intel laptop with no microcode at all. The other
     # vendor's package is deliberately not removed: a boot entry may still name
     # its .img, and a missing initrd is a boot failure.
-    - name: Detect CPU vendor
+    - name: Read CPU vendor and physical memory from procfs
+      vars:
+        vendor_id: >-
+          {{ lookup('ansible.builtin.file', '/proc/cpuinfo')
+             | regex_findall('(?m)^vendor_id[ \t]*:[ \t]*([A-Za-z0-9_]+)') | first | default('') }}
+        memory_kib: >-
+          {{ lookup('ansible.builtin.file', '/proc/meminfo')
+             | regex_findall('(?m)^MemTotal:[ \t]*([0-9]+)') | first | default(0) }}
       ansible.builtin.set_fact:
-        cpu_vendor: "{{ 'intel' if 'GenuineIntel' in ansible_facts['processor'] else ('amd' if 'AuthenticAMD' in ansible_facts['processor'] else 'unknown') }}"
+        cpu_vendor: "{{ {'GenuineIntel': 'intel', 'AuthenticAMD': 'amd'}.get(vendor_id, 'unknown') }}"
+        memtotal_mb: "{{ (memory_kib | int) // 1024 }}"
     - name: Install CPU microcode for the detected vendor
       become: true
       when: not (is_wsl | bool) and cpu_vendor != 'unknown'
@@ -703,7 +718,7 @@
         - not (is_wsl | bool)
         - not (is_headless | bool)
         - zram_swap.stat.exists
-        - ansible_facts['memtotal_mb'] | int >= 31 * 1024
+        - memtotal_mb | int >= 31 * 1024
       block:
         - name: Create the zram generator drop-in directory
           ansible.builtin.file:
@@ -1103,18 +1118,16 @@
           - wheel
           - docker
         append: true
-    - name: Docker cache cleanup
+    - name: Clean unused Docker images, networks and build cache
       failed_when: false # It's ok if cleanup fails, let's not break the whole playbook over this
       changed_when: false
       community.docker.docker_prune:
-        containers: true
+        containers: false
         images: true
         networks: true
         builder_cache: true
-    # SCHEDULED docker hygiene - light prune between playbook runs
-    # The aggressive prune above runs only when ansible runs; this timer
-    # picks up the slack on weeks where the playbook isn't touched.
-    # Intentionally NO -a and NO --volumes here: weekly auto-volume nuking is a footgun.
+    # Keep stopped containers, including their writable layers, and volumes.
+    # docker system prune would remove stopped containers even without -a.
     - name: Install docker-prune.service - weekly light prune
       become: true
       ansible.builtin.copy:
@@ -1122,14 +1135,16 @@
         content: |
           [Unit]
           Description=Light prune of unused Docker resources
-          Documentation=man:docker-system-prune(1)
+          Documentation=man:docker-image-prune(1) man:docker-network-prune(1) man:docker-builder-prune(1)
           After=docker.service
           Requires=docker.service
           ConditionPathExists=/var/run/docker.sock
 
           [Service]
           Type=oneshot
-          ExecStart=/usr/bin/docker system prune -f
+          ExecStart=/usr/bin/docker image prune -f
+          ExecStart=/usr/bin/docker network prune -f
+          ExecStart=/usr/bin/docker builder prune -f
         owner: root
         group: root
         mode: '0644'
@@ -1318,23 +1333,83 @@
         mode: u+rw,g+r,o+r
       when: has_nvidia | bool
 
-    - name: Read current docker daemon.json (if any)
-      ansible.builtin.slurp:
-        src: /etc/docker/daemon.json
-      register: docker_daemon_raw
-      failed_when: false
-      check_mode: false
-      when: has_nvidia | bool
-
-    - name: Register NVIDIA runtime with docker (nvidia-ctk merges into daemon.json)
+    - name: Register NVIDIA runtime with Docker
       become: true
-      ansible.builtin.command:
-        cmd: nvidia-ctk runtime configure --runtime=docker
-      changed_when: true
-      when:
-        - has_nvidia | bool
-        - "'nvidia' not in (docker_daemon_raw.content | default('') | b64decode)"
-      notify: docker_changed
+      when: has_nvidia | bool
+      vars:
+        docker_config_path: /etc/docker/daemon.json
+        docker_config: >-
+          {{ (docker_daemon_raw.content | b64decode | from_json)
+             if docker_daemon.stat.exists else {} }}
+        docker_runtime_path: >-
+          {{ docker_config.get('runtimes', {}).get('nvidia', {}).get('path', '') }}
+      block:
+        - name: Inspect Docker daemon configuration
+          ansible.builtin.stat:
+            path: "{{ docker_config_path }}"
+            get_checksum: false
+          register: docker_daemon
+          failed_when: docker_daemon.stat.exists and not docker_daemon.stat.isreg
+
+        - name: Read existing daemon.json
+          ansible.builtin.slurp:
+            src: "{{ docker_config_path }}"
+          register: docker_daemon_raw
+          when: docker_daemon.stat.exists
+          no_log: true
+
+        - name: Check daemon.json is a JSON object with a valid runtime path
+          ansible.builtin.assert:
+            that:
+              - docker_config is mapping
+              - docker_runtime_path is string
+            quiet: true
+          no_log: true
+
+        - name: Check that a custom absolute NVIDIA runtime path still works
+          ansible.builtin.stat:
+            path: "{{ docker_runtime_path }}"
+            follow: true
+            get_checksum: false
+            get_mime: false
+          register: docker_runtime_file
+          no_log: true
+          when: docker_runtime_path.startswith('/') and docker_runtime_path | basename == 'nvidia-container-runtime'
+
+        - name: Merge the NVIDIA runtime into a candidate configuration
+          ansible.builtin.command:
+            argv: [nvidia-ctk, runtime, configure, --runtime=docker, --dry-run, "--config={{ docker_config_path }}"]
+          register: nvidia_candidate
+          changed_when: false
+          check_mode: false
+          no_log: true
+          when: >-
+            docker_runtime_path != 'nvidia-container-runtime' and
+            not (docker_runtime_file.stat.isreg | default(false) and
+                 docker_runtime_file.stat.executable | default(false))
+
+        - name: Create the configuration directory on first use
+          ansible.builtin.command:
+            argv: [mkdir, -p, "{{ docker_config_path | dirname }}"]
+            creates: "{{ docker_config_path | dirname }}"
+          when: not docker_daemon.stat.exists
+
+        - name: Validate and install the merged daemon.json
+          # nvidia-ctk replaces the entire runtime entry. Keep user-supplied
+          # runtime arguments and any other lists in the existing file.
+          vars:
+            merged_config: >-
+              {{ docker_config | combine(nvidia_candidate.stdout | from_json,
+                                         recursive=true, list_merge='keep') }}
+          ansible.builtin.copy:
+            content: "{{ merged_config | to_nice_json }}\n"
+            dest: "{{ docker_config_path }}"
+            mode: "{{ docker_daemon.stat.mode | default('0644') }}"
+            validate: /usr/bin/dockerd --validate --config-file=%s
+          diff: false
+          no_log: true
+          when: nvidia_candidate is not skipped
+          notify: docker_changed
 
     # journald limits as a drop-in rather than edits to the stock file: the stock
     # file stays pristine and stops turning into a .pacnew on every systemd

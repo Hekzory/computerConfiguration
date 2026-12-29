@@ -29,6 +29,63 @@ if status is-interactive
         git push --force
     end
 
+    # gbr updates its base first. gswitch leaves main and master as they are.
+    function __git_update_branch --argument-names target new_branch
+        if test "$target" != "$(git branch --show-current)"
+            git switch -- "$target"; or return 1
+        end
+        if test -n "$new_branch"; or not contains -- "$target" master main
+            git pull --rebase -- origin "$target"; or return 1
+        end
+        if test -n "$new_branch"
+            git switch -c "$new_branch"; or return 1
+            # An empty expected value allows only creation, even if another
+            # client created this branch after our local check.
+            set -l ref "refs/heads/$new_branch"
+            git push --set-upstream --force-with-lease="$ref:" origin "$ref:$ref"; or return 1
+        end
+        return 0
+    end
+
+    function __git_switch_with_stash --argument-names target new_branch
+        # A successful stash push can be a no-op. Another worktree can also
+        # add an entry while we save, so identify ours by a unique message.
+        set -l marker "$fish_pid-"(random)
+        set -l before (git rev-parse --quiet --verify refs/stash)
+        git stash push --quiet --include-untracked -m "auto-stash before switching to $target ($marker)"
+        or return 1
+        set -l saved (git rev-parse --quiet --verify refs/stash)
+        if test "$saved" = "$before"
+            set saved ''
+        else if not string match --quiet -- "* ($marker)" "$(git log -1 --format=%s "$saved")"
+            echo "Stash list changed during save. Check git stash list before switching." >&2
+            return 1
+        end
+
+        if not __git_update_branch "$target" "$new_branch"
+            # During a rebase HEAD is detached. Git's status names the branch
+            # being rebased and explains how to continue or abort.
+            git --no-pager status >&2
+            if test -n "$saved"
+                echo "Changes kept in stash. On the intended branch, restore with: git stash apply --index $saved" >&2
+            end
+            return 1
+        end
+
+        test -n "$saved"; or return 0
+        git stash apply --index --quiet "$saved"
+        or begin
+            echo "Could not fully restore your changes. Stash $saved was kept." >&2
+            return 1
+        end
+        # The stash stack is shared with other worktrees. Drop only our entry.
+        if test "$saved" = "$(git rev-parse --quiet --verify refs/stash)"
+            git stash drop --quiet 'stash@{0}'; or return 1
+        else
+            echo "Changes restored. Stash list changed, keeping $saved." >&2
+        end
+    end
+
     function gbr --description "Create and checkout a new branch with useful functionality"
         set -l source_branch "master"
 
@@ -55,63 +112,31 @@ if status is-interactive
             set source_branch $_flag_base
         end
 
-        # Check if branch name is provided
-        if test (count $argv) -eq 0
-            echo "Error: Branch name is required"
+        if test (count $argv) -ne 1
+            echo "Usage: gbr [-b BASE_BRANCH] BRANCH_NAME" >&2
             return 1
         end
-
-        # Construct branch name
-        set -l branch_name "$argv[1]"
-
-        # Check for uncommitted changes
-        set -l has_changes (git status --porcelain)
-        set -l stash_created false
-
-        if test -n "$has_changes"
-            echo "📦 Uncommitted changes. Stashing them..."
-            git stash push -m "auto-stash before switching branch"
-            set stash_created true
+        set -l branch_name (git check-ref-format --branch "$argv[1]")
+        or return 1
+        if git show-ref --verify --quiet "refs/heads/$branch_name"
+            echo "Branch '$branch_name' already exists." >&2
+            return 1
         end
-
-        # Check if we're already on the source branch
-        set -l current_branch (git rev-parse --abbrev-ref HEAD)
-        if test $current_branch != $source_branch
-            echo "Switching to $source_branch..."
-            git checkout $source_branch
-            or begin
-                if test $stash_created = true
-                    echo "Well, that failed spectacularly. Bringing your changes back..."
-                    git stash pop
-                end
+        # Check origin before touching the worktree, including the case
+        # where the remote already points at the commit we would push.
+        git ls-remote --exit-code --heads origin "refs/heads/$branch_name" >/dev/null
+        switch $status
+            case 0
+                echo "Branch '$branch_name' already exists on origin." >&2
                 return 1
-            end
+            case 2
+                # No matching remote ref.
+            case '*'
+                return 1
         end
 
-        # Update source branch
-        echo "Updating $source_branch..."
-        git pull origin $source_branch --rebase
-        or begin
-            if test $stash_created = true
-                echo "That didn't work. Rolling back..."
-                git stash pop
-            end
-            return 1
-        end
-
-        # Create and checkout new branch
-        echo "Creating new branch: $branch_name"
-        git checkout -b $branch_name
-
-        # Set upstream
-        echo "Setting upstream branch..."
-        git push --set-upstream origin $branch_name
-
+        __git_switch_with_stash "$source_branch" "$branch_name"; or return 1
         echo "🎉 Successfully created and checked out $branch_name based on $source_branch."
-        if test $stash_created = true
-            echo "📦 Stash was created during branch creation, unstashing."
-            git stash pop
-        end
     end
 
     function gswitch --description "Switch branches without losing your mind or your changes"
@@ -154,53 +179,12 @@ if status is-interactive
         end
 
         # Check if we're already on the target branch
-        set -l current_branch (git rev-parse --abbrev-ref HEAD)
-        if test $current_branch = $target_branch
+        if test "$(git branch --show-current)" = "$target_branch"
             echo "You're already on '$target_branch'. Task failed successfully?"
             return 0
         end
 
-        # Check for uncommitted changes
-        set -l has_changes (git status --porcelain)
-        set -l stash_created false
-
-        if test -n "$has_changes"
-            echo "Oh look, uncommitted changes. Let's save those before we lose them..."
-            git stash push -m "auto-stash before switching to $target_branch"
-            or begin
-                echo "Failed to stash changes. Maybe commit them yourself next time?"
-                return 1
-            end
-            set stash_created true
-        end
-
-        echo "Switching to '$target_branch'..."
-        git checkout $target_branch
-        or begin
-            if test $stash_created = true
-                echo "Well, that didn't work. Bringing your changes back..."
-                git stash pop
-            end
-            return 1
-        end
-
-        # Update branch if it's not master/main
-        if test $target_branch != "master" -a $target_branch != "main"
-            echo "Checking for updates... because your branch is probably behind."
-            git pull --rebase origin $target_branch
-            or echo "Couldn't update the branch. You're on your own with this one."
-        end
-
-        if test $stash_created = true
-            echo "Restoring your uncommitted changes."
-            git stash pop
-            or begin
-                echo "Failed to restore changes. They're probably still in stash. Good luck."
-                echo "Use 'git stash list' to find them."
-                return 1
-            end
-        end
-
+        __git_switch_with_stash "$target_branch"; or return 1
         echo "You're on '$target_branch' now."
     end
 end

@@ -9,7 +9,8 @@ import tempfile
 import tomllib
 import unittest
 
-from jinja2 import Environment
+from jinja2 import Environment, StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +92,72 @@ class Corporate(unittest.TestCase):
                     expected_policy[tool] = {'approval_mode': 'prompt'}
             self.assertEqual(server['tools'], expected_policy)
             self.assertFalse(set(server['disabled_tools']) & expected[name])
+
+    def test_python_mcp_projects_and_private_skills_stay_separate(self):
+        defaults = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
+        servers = defaults['codex_corporate_python_mcps']
+        policy = defaults['codex_corporate_mcp_policy']['mcp_servers']
+        env = NativeEnvironment(undefined=StrictUndefined)
+        external = env.from_string(defaults['codex_corporate_external_skills'])
+        self.assertEqual(external.render(codex_corporate_skill_names=['custom', *servers],
+                                         codex_corporate_python_mcps=servers), ['custom'])
+        tasks = yaml.safe_load((ROLE / 'tasks/main.yml').read_text())
+        install = next(t for t in tasks if t.get('ansible.builtin.include_tasks') == 'python-mcp.yml')
+        shared = yaml.safe_load((ROLE / 'tasks/python-mcp.yml').read_text())
+        copies = [task for task in shared if 'ansible.builtin.copy' in task]
+        link = next(t['ansible.builtin.file'] for t in shared
+                    if t.get('ansible.builtin.file', {}).get('state') == 'link')
+        sync = next(t for t in shared if 'ansible.builtin.command' in t)
+        self.assertEqual(sync['when'], 'not ansible_check_mode')
+        self.assertEqual(sync['become_user'], '{{ the_user }}')
+        self.assertIn('--locked', sync['ansible.builtin.command']['argv'])
+        for name, spec in {**servers, 'example': {}}.items():
+            with self.subTest(server=name):
+                context = {'user_home': str(self.home),
+                           install['loop_control']['loop_var']: {'key': name, 'value': spec}}
+                project = self.home / f'.local/share/{name}-mcp'
+                for key, template in install['vars'].items():
+                    context[key] = env.from_string(template).render(**context)
+                self.assertEqual(env.from_string(link['src']).render(**context), str(project / 'skill'))
+                self.assertEqual(env.from_string(link['dest']).render(**context),
+                                 str(self.home / '.agents/skills' / name))
+                deployed = {}
+                for task in copies:
+                    copy = task['ansible.builtin.copy']
+                    self.assertEqual(copy['mode'], '0600')
+                    for item in env.from_string(task['loop']).render(**context):
+                        src = env.from_string(copy['src']).render(**context, item=item)
+                        dest = env.from_string(copy['dest']).render(**context, item=item)
+                        deployed[str(Path(dest).relative_to(project))] = src
+                expected = {f: f'{name}-mcp/{f}' for f in
+                            ['server.py', 'pyproject.toml', 'uv.lock', *spec.get('modules', [])]}
+                expected.update({f'skill/{f}': f'{name}-skill/{f}' for f in
+                                 ['SKILL.md', *spec.get('skill_files', [])]})
+                self.assertEqual(deployed, expected)
+                if name in servers:
+                    self.assertEqual(env.from_string(policy[name]['args'][0]).render(**context),
+                                     str(project / 'server.py'))
+                    for source in expected.values():
+                        self.assertTrue((ROLE / 'files' / source).is_file(), source)
+
+    def test_jira_guidance_migrates_only_once(self):
+        servers = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())['codex_corporate_python_mcps']
+        self.assertIn('attachments', servers['jira']['directories'])
+        self.assertEqual(servers['jira']['before_link'], 'jira-guidance.yml')
+        self.assertNotIn('before_link', servers['victoriametrics'])
+        source = self.home / 'private/jira'
+        source.mkdir(parents=True)
+        (source / 'SKILL.md').write_text('## Story points\nExample convention.\n')
+        target = self.home / '.config/jira/workflow.md'
+        migrate = load('migrate-jira-guidance').migrate
+        self.assertTrue(migrate(source, target, check=True))
+        self.assertFalse(target.exists())
+        self.assertTrue(migrate(source, target))
+        self.assertEqual(target.read_text(), 'Example convention.\n')
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        target.write_text('Edited conventions.\n')
+        self.assertFalse(migrate(source, target))
+        self.assertEqual(target.read_text(), 'Edited conventions.\n')
 
     def test_workspace_upgrade_removes_only_the_legacy_binding(self):
         tasks = yaml.safe_load((ROLE / 'tasks/main.yml').read_text())
