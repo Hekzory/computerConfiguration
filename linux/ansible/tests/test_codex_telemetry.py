@@ -57,6 +57,22 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(self.configure(), (True, "no ingest token"))
         self.assertEqual(self.config.read_text(), original)
 
+    def test_accepts_indented_metrics_markers(self):
+        original = '[features]\nhooks = true\n'
+        self.config.write_text(original)
+        self.configure()
+        canonical = self.config.read_text()
+        for start, end in [("", "    "), ("\t", "\t")]:
+            with self.subTest(start=start, end=end):
+                formatted = canonical.replace(MODULE.BEGIN, start + MODULE.BEGIN)
+                formatted = formatted.replace(MODULE.END, end + MODULE.END)
+                self.config.write_text(formatted)
+                self.assertEqual(self.configure(check=True), (True, ""))
+                self.assertEqual(self.config.read_text(), formatted)
+                self.assertEqual(self.configure(), (True, ""))
+                self.assertEqual(self.config.read_text(), canonical)
+                self.assertEqual(self.configure(), (False, ""))
+
     def test_preserves_foreign_tables_interleaved_before_end(self):
         original = 'model = "gpt-6.2-sol"\n'
         foreign = '''# App-owned values, including a multiline string and quoted key.
@@ -141,7 +157,9 @@ APP_RUNTIME = "/generated/version/path"
         self.assertIn("fallback-token", self.config.read_text())
 
     def test_fails_without_overwriting_invalid_config(self):
-        for text in ('[broken', MODULE.BEGIN + '\n', MODULE.END + '\n'):
+        for text in ('[broken', MODULE.BEGIN + '\n', MODULE.END + '\n',
+                     f'{MODULE.BEGIN}\n    {MODULE.END}\n    {MODULE.END}\n',
+                     f'{MODULE.BEGIN}\n    {MODULE.END} extra\n'):
             self.config.write_text(text)
             with self.assertRaises(ValueError):
                 self.configure()

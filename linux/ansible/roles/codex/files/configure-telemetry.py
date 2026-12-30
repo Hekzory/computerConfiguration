@@ -25,7 +25,8 @@ COMMENT = "# Metrics only. env identifies the machine, including a -wsl suffix u
 def unmanaged(text):
     if BEGIN not in text and END not in text:
         return text
-    pattern = rf"(?m)^{re.escape(BEGIN)}\n(.*?)^{re.escape(END)}(?:\n|$)"
+    # TOML formatters can indent the closing comment with the headers table.
+    pattern = rf"(?m)^[ \t]*{re.escape(BEGIN)}\n(.*?)^[ \t]*{re.escape(END)}(?:\n|$)"
     matches = list(re.finditer(pattern, text, flags=re.DOTALL))
     if len(matches) != 1 or text.count(BEGIN) != 1 or text.count(END) != 1:
         raise ValueError("invalid Codex metrics block markers; review config.toml")
