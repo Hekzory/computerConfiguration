@@ -184,6 +184,51 @@
     - "{{ user_home }}/.codex/rules"
     - "{{ user_home }}/.config/codex"
 
+- name: Codex - check for the WSL CUDA driver
+  ansible.builtin.stat:
+    path: /usr/lib/wsl/lib/libcuda.so.1
+    get_checksum: false
+  register: codex_wsl_cuda
+  when: is_wsl | default(false) | bool
+
+- name: Codex - expose the WSL GPU in writable workspaces
+  when: codex_wsl_cuda.stat.exists | default(false)
+  block:
+    - name: Codex - require the system Bubblewrap for the WSL wrapper
+      ansible.builtin.package:
+        name: bubblewrap
+        state: present
+
+    - name: Codex - refuse to replace an unrelated user bwrap command
+      ansible.builtin.stat:
+        path: "{{ user_home }}/.local/bin/bwrap"
+        get_checksum: false
+      register: codex_user_bwrap
+      failed_when: >-
+        codex_user_bwrap.stat.exists and
+        codex_user_bwrap.stat.lnk_source | default('') != user_home + '/.config/codex/wsl-bwrap.py'
+
+    - name: Codex - install the WSL GPU wrapper
+      ansible.builtin.copy:
+        src: wsl-bwrap.py
+        dest: "{{ user_home }}/.config/codex/wsl-bwrap.py"
+        owner: "{{ the_user }}"
+        group: "{{ the_user }}"
+        mode: '0750'
+        validate: >-
+          /usr/bin/python3 -IS -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+
+    - name: Codex - put the WSL wrapper on the user's PATH
+      ansible.builtin.file:
+        src: "{{ user_home }}/.config/codex/wsl-bwrap.py"
+        dest: "{{ user_home }}/.local/bin/bwrap"
+        state: link
+        follow: false
+        # A first dry run has only predicted the wrapper copy.
+        force: "{{ ansible_check_mode }}"
+        owner: "{{ the_user }}"
+        group: "{{ the_user }}"
+
 # Inlining skips OpenSSH's ownership check. Check the targets on the host first.
 - name: Codex - verify SSH client drop-ins before copying them
   ansible.builtin.stat:

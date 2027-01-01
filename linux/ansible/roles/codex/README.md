@@ -33,6 +33,16 @@ and the sandbox does not add credential read restrictions. These are defaults
 for new sessions, subject to higher-precedence settings and managed requirements.
 See [sandbox and approvals](https://learn.chatgpt.com/docs/agent-approvals-security).
 
+On WSL with the NVIDIA CUDA driver, the role links `~/.local/bin/bwrap` to
+`~/.config/codex/wsl-bwrap.py`. Codex 0.180.0 treats writable roots as
+directories and creates a private `/dev`. The wrapper asks `/usr/bin/bwrap` to
+mount just `/dev/dxg` there when Codex binds its project directory writable.
+Every command in that sandbox can use the WSL GPU interface, including graphics
+and compute. Read-only sessions and other Bubblewrap callers keep their original
+arguments. To check after a Codex update, run
+`codex sandbox -c 'sandbox_mode="workspace-write"' -- nvidia-smi -L` from a
+project directory. Removing the user symlink disables this until the next role run.
+
 The role also installs `~/.codex/rules/claude-import.rules`, selected global
 command approvals: Go build/test/vet/version, `golangci-lint` (by name or
 `/usr/bin/golangci-lint`, with any arguments), npm's build/check/lint/
